@@ -1,0 +1,603 @@
+'use strict';
+const app = $('#app');
+let KEY = null, user = null, users = [], cfg = null, counters = {}, cases = [];
+let ed = null; /* {c, step, who, dirty, removed:[], added:[]} */
+let view = 'home', query = '';
+const live = s => cfg[s].filter(f => !f.off);
+
+/* ===== دخول ===== */
+async function boot() {
+  if (!window.isSecureContext || !window.crypto.subtle) { app.textContent = 'افتح الأداة من رابط https وليس من ملف.'; return; }
+  await openDB();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+  users = ((await get('meta', 'users')) || { list: [] }).list;
+  users.length ? loginScreen() : setupScreen();
+}
+function authCard(title, fields, action, onOk, extra) {
+  const inputs = fields.map(([ph, type]) => h('input', { type, placeholder: ph, autocomplete: 'off', autocapitalize: 'none' }));
+  const msg = h('div', { class: 'hint bad' });
+  const form = h('form', { class: 'card', onsubmit: async ev => {
+    ev.preventDefault(); msg.textContent = 'لحظة…';
+    try { const err = await onOk(inputs.map(i => i.value)); msg.textContent = err || ''; }
+    catch (e) { msg.textContent = 'تعذر: ' + (e.message || e); }
+  } }, h('h2', null, title), inputs.map(i => h('div', { class: 'row' }, i)), h('div', { class: 'row' }, h('button', { class: 'g' }, action)), msg, extra);
+  return form;
+}
+function setupScreen() {
+  app.replaceChildren(authCard('إنشاء حساب المدير', [['اسم المستخدم', 'text'], ['كلمة السر (8 أحرف على الأقل)', 'password'], ['أعد كلمة السر', 'password']], 'إنشاء', async ([n, p, p2]) => {
+    n = clean(n);
+    if (!n || p.length < 8) return 'اكتب اسماً وكلمة سر من 8 أحرف على الأقل';
+    if (p !== p2) return 'كلمتا السر غير متطابقتين';
+    KEY = await newMasterKey();
+    user = { name: n, role: 'admin', canExport: true, ...await wrapFor(KEY, p) };
+    users = [user]; cfg = defaultFields(); counters = {};
+    await put('meta', { id: 'users', list: users });
+    await saveConfig(); cases = []; home();
+  }, h('div', { class: 'hint' }, 'تنبيه: إن نسيت كلمة السر ولا يوجد مدير آخر فلا يمكن استرجاع البيانات.', h('div', { class: 'row' }, btn('استرجاع من نسخة احتياطية', restore, 's')))));
+}
+function loginScreen() {
+  app.replaceChildren(authCard('أرشيف القضايا', [['اسم المستخدم', 'text'], ['كلمة السر', 'password']], 'دخول', async ([n, p]) => {
+    const u = users.find(x => x.name === clean(n));
+    try { if (!u) throw 0; KEY = await unwrap(u, p); } catch (_) { return 'اسم المستخدم أو كلمة السر غير صحيحة'; }
+    user = u; await loadAll(); home();
+  }));
+}
+async function loadAll() {
+  const c = await get('meta', 'config');
+  const o = c ? await openJSON(KEY, c) : { fields: defaultFields(), counters: {} };
+  cfg = o.fields; counters = o.counters;
+  cases = await Promise.all((await all('cases')).map(r => openJSON(KEY, r)));
+  cases.sort((a, b) => b.updated - a.updated);
+}
+const saveConfig = async () => put('meta', { id: 'config', ...await sealJSON(KEY, { fields: cfg, counters }) });
+
+/* قفل تلقائي دون ضياع ما على الشاشة */
+let lastTouch = Date.now();
+['pointerdown', 'keydown'].forEach(t => addEventListener(t, () => lastTouch = Date.now(), true));
+setInterval(() => { if (user && Date.now() - lastTouch > 10 * 60e3) lock(); }, 20000);
+function lock() {
+  if ($('#lock')) return;
+  document.activeElement && document.activeElement.blur();
+  app.inert = true;
+  document.querySelectorAll('.modal').forEach(m => m.inert = true);
+  const o = h('div', { id: 'lock' }, authCard(`مقفل — ${user.name}`, [['كلمة السر', 'password']], 'فتح', async ([p]) => {
+    try { await unwrap(user, p); } catch (_) { return 'كلمة السر غير صحيحة'; }
+    o.remove(); app.inert = false; document.querySelectorAll('.modal').forEach(m => m.inert = false); lastTouch = Date.now();
+  }, h('div', { class: 'row' }, btn('خروج', () => { if (!ed || !ed.dirty || confirm('التعديلات غير المحفوظة ستضيع. خروج؟')) { ed = null; location.reload(); } }, 's'))));
+  document.body.append(o);
+}
+addEventListener('beforeunload', e => { if (ed && ed.dirty) { e.preventDefault(); e.returnValue = ''; } });
+/* زر الرجوع في أندرويد */
+addEventListener('popstate', () => {
+  if (!user) return;
+  history.pushState(null, '');
+  const m = document.querySelector('.modal'); if (m) return m.dismiss ? m.dismiss() : m.remove();
+  if (ed) { if (ed.step > 0) { ed.step--; editor(); } else leave(); } else if (view !== 'home') home();
+});
+
+const top_ = (title, back) => h('div', { class: 'top' }, back ? btn('رجوع', back, 's x') : null, h('b', null, title), btn('قفل', lock, 's x'));
+function show(...nodes) { app.replaceChildren(...nodes.flat().filter(Boolean)); }
+
+/* ===== الرئيسية والبحث ===== */
+function caseBlob(c) {
+  const t = [c.no || 'مسودة', ...live('case').map(f => textOf(f, c.shared[f.k]))];
+  c.accused.forEach(a => live('person').forEach(f => t.push(textOf(f, a.data[f.k]))));
+  c.mentions.forEach(m => live('mention').forEach(f => t.push(textOf(f, m.data[f.k]))));
+  c.files.forEach(f => t.push(f.name));
+  return norm(t.join(' | '));
+}
+function found() { const words = norm(query).split(' ').filter(Boolean); return words.length ? cases.filter(c => { const b = caseBlob(c); return words.every(w => b.includes(w)); }) : cases; }
+function home() {
+  if (!history.state) history.pushState({ app: 1 }, '');
+  view = 'home'; ed = null;
+  const list = h('div');
+  const draw = () => {
+    const r = found();
+    list.replaceChildren(h('div', { class: 'hint' }, `النتائج: ${r.length} من ${cases.length}`), ...r.slice(0, 200).map(c =>
+      h('div', { class: 'card', onclick: () => edit(c) },
+        h('b', null, c.no || 'بدون رقم', c.draft ? ' — مسودة' : ''),
+        h('div', null, c.accused.map(a => a.data.name).filter(Boolean).join('، ') || '(بلا أسماء)'),
+        h('div', { class: 'hint' }, `${dateText(c.shared.cdate)}  •  مذكورون: ${c.mentions.length}  •  ملفات: ${c.files.length}`))),
+      r.length > 200 ? h('div', { class: 'hint' }, 'تظهر أول 200 نتيجة. ضيّق البحث.') : '');
+  };
+  show(top_(`أرشيف القضايا — ${user.name}`),
+    h('div', { class: 'row' }, btn('➕ قضية جديدة', () => edit(null), 'g')),
+    h('div', { class: 'row' }, h('input', { type: 'text', class: 'g', placeholder: 'بحث: اسم، رقم، هاتف، أي شيء…', value: query, oninput: e => { query = e.target.value; draw(); } })),
+    h('div', { class: 'row wrap' },
+      user.canExport ? btn('تصدير Excel', () => doExport('xlsx'), 's') : null,
+      user.canExport ? btn('تقرير HTML', () => doExport('html'), 's') : null,
+      user.role === 'admin' ? btn('الحقول', fieldsScreen, 's') : null,
+      user.role === 'admin' ? btn('المستخدمون', usersScreen, 's') : null,
+      user.role === 'admin' ? btn('نسخة احتياطية', backup, 's') : null,
+      user.role === 'admin' ? btn('استرجاع', restore, 's') : null,
+      btn('كلمة سري', myPassword, 's'), btn('خروج', () => location.reload(), 's')),
+    list);
+  draw();
+}
+
+/* ===== محرر القضية ===== */
+const STEPS = ['القضية', 'الأسماء', 'بياناتهم', 'المذكورون', 'الملفات', 'المراجعة'];
+function edit(c) {
+  view = 'edit';
+  const copy = c ? JSON.parse(JSON.stringify(c)) : { id: uid(), no: '', draft: true, shared: {}, accused: [], mentions: [], files: [], next: 1, by: user.name };
+  ed = { c: copy, step: 0, who: 0, dirty: false, added: [], removed: [], isNew: !c, open: null };
+  editor();
+}
+const touch = () => ed.dirty = true;
+async function leave() {
+  if (ed.dirty && !confirm('توجد تعديلات غير محفوظة. الخروج دون حفظ؟')) return;
+  for (const id of ed.added) await del('blobs', id);
+  home();
+}
+function go(step) { ed.step = step; editor(); scrollTo(0, 0); }
+function editor() {
+  const c = ed.c, s = ed.step;
+  show(top_(c.no ? `القضية \u200E${c.no}` : 'قضية جديدة', leave),
+    h('div', { class: 'chips' }, STEPS.map((t, i) => btn(`${i + 1}. ${t}`, () => go(i), i === s ? 'on' : ''))),
+    [stepCase, stepNames, stepDetails, stepMentions, stepFiles, stepReview][s](),
+    h('div', { class: 'bar' },
+      s > 0 ? btn('السابق', () => go(s - 1), 's') : null,
+      btn(c.draft ? 'حفظ مسودة' : 'حفظ', () => save(false), 's'),
+      s < 5 ? btn('التالي', () => go(s + 1)) : btn('حفظ نهائي', () => save(true))));
+}
+/* Enter ينقل للحقل التالي */
+addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || e.target.tagName !== 'INPUT' || !ed || e.target.closest('form')) return;
+  e.preventDefault();
+  const list = [...(e.target.closest('.box') || app).querySelectorAll('input[type=text],textarea,select')];
+  const n = list[list.indexOf(e.target) + 1];
+  n ? n.focus() : e.target.blur();
+});
+const form = (scope, data, redraw, skip = []) => live(scope).filter(f => !skip.includes(f.k)).map(f => control(f, data, redraw));
+
+function control(f, data, redraw) {
+  const card = h('div', { class: 'card', 'data-k': f.k }, h('label', { class: 'l' }, f.label));
+  const set = v => { data[f.k] = v; touch(); };
+  const text = (value, on, extra = {}) => h('input', { type: 'text', class: 'g', enterkeyhint: 'next', value: value || '', oninput: e => on(e.target.value), ...extra });
+  if (f.type === 'long') card.append(h('textarea', { value: data[f.k] || '', oninput: e => set(e.target.value) }));
+  else if (f.type === 'select') {
+    const opts = f.options || [], v = data[f.k] || '';
+    card.append(h('select', { onchange: e => set(e.target.value) }, ['', ...opts, ...(v && !opts.includes(v) ? [v] : [])].map(o => h('option', { value: o, selected: o === v ? '' : null }, o))));
+  } else if (f.type === 'date') {
+    const v = data[f.k], out = h('div', { class: 'hint' });
+    const info = x => { out.className = 'hint ' + (x && x.h ? 'ok' : x && x.raw ? 'bad' : ''); out.textContent = x && x.h ? dateText(x) : x && x.raw ? 'تاريخ غير مكتمل أو غير صحيح' : 'مثال: 18/7/1448 أو 27/12/2026'; };
+    const inp = text(v ? (v.raw || (v.src === 'g' ? v.g : v.h)) : '', t => { const x = t.trim() ? parseDate(t) || { raw: t } : undefined; set(x); info(x); }, { inputmode: 'text', dir: 'ltr' });
+    info(v);
+    card.append(h('div', { class: 'row' }, inp, btn('تصحيح', () => {
+      const x = data[f.k]; if (!x || !x.h) return toast('اكتب التاريخ أولاً');
+      const other = x.src === 'h' ? 'g' : 'h';
+      const t = prompt(`تصحيح التاريخ ${other === 'g' ? 'الميلادي' : 'الهجري'} (سنة-شهر-يوم)`, x[other]);
+      if (t && /^\d{4}-\d\d-\d\d$/.test(latin(t.trim()))) { set({ ...x, [other]: latin(t.trim()) }); info(data[f.k]); }
+    }, 's x')), out);
+  } else if (f.type === 'multi' || f.type === 'list') {
+    const cols = f.type === 'list' ? f.cols : [''];
+    const box = h('div');
+    const rows = () => data[f.k] && data[f.k].length ? data[f.k] : [f.type === 'list' ? cols.map(() => '') : ''];
+    const draw = focus => {
+      box.replaceChildren(...rows().map((row, i) => h('div', { class: 'row' },
+        cols.map((col, j) => text(f.type === 'list' ? row[j] : row, t => {
+          const a = rows().map(x => Array.isArray(x) ? [...x] : x);
+          if (f.type === 'list') a[i][j] = t; else a[i] = t;
+          set(a);
+        }, { placeholder: col })),
+        btn('✕', () => { const a = [...rows()]; a.splice(i, 1); set(a); draw(); }, 's x'))));
+      if (focus) box.lastChild.querySelector('input').focus();
+    };
+    draw();
+    card.append(box, h('div', { class: 'row' }, btn('➕ إضافة', () => { set([...rows(), f.type === 'list' ? cols.map(() => '') : '']); draw(true); }, 's')));
+  } else if (f.type === 'photo') {
+    const v = data[f.k];
+    card.append(h('div', { class: 'row' },
+      v ? thumb(v.c) : null,
+      btn(v ? 'تغيير' : '📷 اختيار صورة', () => pick('image/*', false, async ([file]) => {
+        const cropped = await cropDialog(file); if (!cropped) return;
+        const o = await storeBlob(await shrink(file, 2000)), cid = await storeBlob(cropped);
+        dropPhoto(data[f.k]); set({ o, c: cid }); redraw();
+      }), 's'),
+      v ? btn('حذف', () => { dropPhoto(v); set(undefined); redraw(); }, 's x') : null));
+  } else if (f.type === 'images') {
+    card.append(h('div', { class: 'wrap' }, (data[f.k] || []).map((x, i) => h('div', null, thumb(x.id), h('div', null, btn('✕', () => { ed.removed.push(x.id); const a = [...data[f.k]]; a.splice(i, 1); set(a); redraw(); }, 's x'))))),
+      h('div', { class: 'row' }, btn('📷 إضافة صور', () => pick('image/*', true, async files => {
+        const a = [...(data[f.k] || [])];
+        for (const file of files) a.push({ id: await storeBlob(await shrink(file, 2000)) });
+        set(a); redraw();
+      }), 's')));
+  } else card.append(text(data[f.k], set, f.type === 'num' ? { inputmode: 'numeric' } : {}));
+  return card;
+}
+
+/* ===== الملفات والصور ===== */
+function pick(accept, multiple, done) {
+  const i = h('input', { type: 'file', accept: accept || null, multiple: multiple ? '' : null, onchange: () => { if (i.files.length) Promise.resolve(done([...i.files])).catch(e => toast('تعذر: ' + (e.message || e.name || e))); } });
+  i.click();
+}
+async function storeBlob(blob) {
+  const id = uid();
+  await put('blobs', { id, type: blob.type, ...await seal(KEY, await blob.arrayBuffer()) });
+  ed.added.push(id); return id;
+}
+async function readBlob(id) { const r = await get('blobs', id); return r ? new Uint8Array(await open_(KEY, r)) : null; }
+async function blobUrl(id) { const r = await get('blobs', id); return URL.createObjectURL(new Blob([await open_(KEY, r)], { type: r.type })); }
+function thumb(id) { const img = h('img', { class: 'th', alt: '' }); blobUrl(id).then(u => { img.onload = () => URL.revokeObjectURL(u); img.src = u; }).catch(() => {}); return img; }
+function dropPhoto(v) { if (v) ed.removed.push(v.o, v.c); }
+const canvasBlob = c => new Promise(r => c.toBlob(r, 'image/jpeg', 0.9));
+async function shrink(file, max) {
+  const b = await createImageBitmap(file), k = Math.min(1, max / Math.max(b.width, b.height));
+  const c = h('canvas', { width: Math.round(b.width * k), height: Math.round(b.height * k) }), x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(b, 0, 0, c.width, c.height);
+  return canvasBlob(c);
+}
+/* تحديد تقريبي للوجه: كاشف المتصفح إن وجد، وإلا أعلى منطقة بلون البشرة */
+async function findFace(bmp) {
+  if (window.FaceDetector) {
+    try { const f = await new FaceDetector().detect(bmp); if (f.length) { const b = f.sort((a, b) => b.boundingBox.width - a.boundingBox.width)[0].boundingBox; return { x: b.x, y: b.y, w: b.width, h: b.height }; } } catch (_) {}
+  }
+  const k = 160 / Math.max(bmp.width, bmp.height), W = Math.max(1, Math.round(bmp.width * k)), H = Math.max(1, Math.round(bmp.height * k));
+  const x = h('canvas', { width: W, height: H }).getContext('2d'); x.drawImage(bmp, 0, 0, W, H);
+  const d = x.getImageData(0, 0, W, H).data, skin = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) {
+    const r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2];
+    const cb = 128 - .169 * r - .331 * g + .5 * b, cr = 128 + .5 * r - .419 * g - .081 * b;
+    skin[i] = cb > 77 && cb < 127 && cr > 135 && cr < 175 && r > 60 ? 1 : 0;
+  }
+  let best = null;
+  for (let s = 0; s < W * H; s++) {
+    if (!skin[s]) continue;
+    const q = [s]; skin[s] = 0; let x0 = W, x1 = 0, y0 = H, y1 = 0;
+    for (let n = 0; n < q.length; n++) {
+      const p = q[n], px = p % W, py = p / W | 0;
+      x0 = Math.min(x0, px); x1 = Math.max(x1, px); y0 = Math.min(y0, py); y1 = Math.max(y1, py);
+      for (const o of [px > 0 ? p - 1 : -1, px < W - 1 ? p + 1 : -1, p - W, p + W]) if (o >= 0 && skin[o]) { skin[o] = 0; q.push(o); }
+    }
+    const score = q.length * (1.5 - y0 / H);
+    if (q.length > W * H * .01 && (!best || score > best.score)) best = { score, x: x0 / k, y: y0 / k, w: (x1 - x0 + 1) / k, h: Math.min(y1 - y0 + 1, (x1 - x0 + 1) * 1.35) / k };
+  }
+  return best;
+}
+async function cropDialog(file) {
+  const bmp = await createImageBitmap(file), face = await findFace(bmp);
+  const cv = h('canvas', { class: 'crop', width: 400, height: 600 }), x = cv.getContext('2d');
+  const min = Math.max(400 / bmp.width, 600 / bmp.height);
+  let z = min, cx = bmp.width / 2, cy = bmp.height / 2;
+  if (face) { z = Math.min(Math.max(min, 220 / face.w), min * 8); cx = face.x + face.w / 2; cy = face.y + face.h / 2 + 30 / z; }
+  const slider = h('input', { type: 'range', min: 0, max: 100, style: 'width:100%', oninput: () => { z = min * Math.pow(8, slider.value / 100); draw(); } });
+  slider.value = Math.log(z / min) / Math.log(8) * 100;
+  const draw = () => {
+    const w = 400 / z, hh = 600 / z;
+    cx = Math.min(Math.max(cx, w / 2), bmp.width - w / 2); cy = Math.min(Math.max(cy, hh / 2), bmp.height - hh / 2);
+    x.drawImage(bmp, cx - w / 2, cy - hh / 2, w, hh, 0, 0, 400, 600);
+  };
+  let drag = null;
+  cv.onpointerdown = e => { drag = [e.clientX, e.clientY]; cv.setPointerCapture(e.pointerId); };
+  cv.onpointermove = e => { if (!drag) return; const r = 400 / cv.clientWidth / z; cx -= (e.clientX - drag[0]) * r; cy -= (e.clientY - drag[1]) * r; drag = [e.clientX, e.clientY]; draw(); };
+  cv.onpointerup = cv.onpointercancel = () => drag = null;
+  draw();
+  return new Promise(res => {
+    const m = h('div', { class: 'modal' }, h('div', { class: 'box' }, h('b', null, 'اضبط الوجه داخل الإطار (4×6)'), h('div', { class: 'hint' }, 'اسحب للتحريك، والشريط للتكبير.'), cv, slider,
+      h('div', { class: 'row' }, btn('موافق', async () => { const b = await canvasBlob(cv); m.remove(); res(b); }), btn('إلغاء', () => { m.remove(); res(null); }, 's'))));
+    new MutationObserver((_, o) => { if (!m.isConnected) { o.disconnect(); res(null); } }).observe(document.body, { childList: true });
+    document.body.append(m);
+  });
+}
+
+/* ===== التعرف على الأشخاص ===== */
+function occurrences() {
+  const out = [];
+  const list = [ed.c, ...cases.filter(c => c.id !== ed.c.id)];
+  for (const c of list) {
+    c.accused.forEach(a => out.push({ pid: a.pid, data: a.data, role: 'أساسي', c }));
+    c.mentions.forEach(m => out.push({ pid: m.pid, data: m.data, role: 'مذكور', c }));
+  }
+  return out;
+}
+function similar(data, selfPid) {
+  const name = norm(data.name).split(' ').filter(Boolean), nid = latin(clean(data.nid)), phones = (data.phones || []).map(p => latin(clean(p))).filter(p => p.length > 6);
+  if (name.join('').length < 3 && !nid && !phones.length) return [];
+  const groups = new Map();
+  for (const o of occurrences()) {
+    if (o.pid === selfPid) continue;
+    const n = norm(o.data.name).split(' ');
+    let why = '';
+    if (nid && latin(clean(o.data.nid)) === nid) why = 'نفس الرقم الوطني';
+    else if (phones.some(p => (o.data.phones || []).map(q => latin(clean(q))).includes(p))) why = 'نفس الهاتف';
+    else if (name.length && name.join('').length >= 3 && (name.every(w => n.some(x => x.startsWith(w))) || (name.length > 1 && n[0] === name[0] && n[1] === name[1]))) why = 'اسم مشابه';
+    if (!why) continue;
+    const g = groups.get(o.pid) || { ...o, why, seen: [] };
+    g.seen.push(`${o.role} في \u200E${o.c.no || 'هذه المسودة'}`); groups.set(o.pid, g);
+  }
+  return [...groups.values()].sort((a, b) => (a.why === 'اسم مشابه') - (b.why === 'اسم مشابه')).slice(0, 5);
+}
+/* اقتراحات: يقررها المستخدم، لا دمج تلقائي */
+function suggestions(entry, scope, redraw) {
+  const box = h('div');
+  const draw = () => {
+    const s = similar(entry.data, entry.pid);
+    box.replaceChildren(...(s.length ? [h('div', { class: 'sug' }, h('b', null, 'قد يكون مسجلاً سابقاً:'), s.map(o => h('div', null,
+      o.data.photo ? thumb(o.data.photo.c) : null,
+      h('span', null, h('b', null, o.data.name), ` — ${o.why}`, h('br'), [o.data.mother && `الأم: ${o.data.mother}`, o.data.dob && dateText(o.data.dob), (o.data.phones || []).join('، '), o.seen.join('، ')].filter(Boolean).join(' • ')),
+      btn('هو نفسه', () => adopt(entry, o, scope).then(redraw), 'x'))))] : []));
+  };
+  draw();
+  return { box, draw };
+}
+async function adopt(entry, o, scope) {
+  entry.pid = o.pid;
+  for (const f of live(scope)) {
+    const v = o.data[f.k];
+    if (v === undefined || (scope === 'mention' && ['rel', 'context', 'said', 'mnotes'].includes(f.k))) continue;
+    if (['charge', 'arrest', 'custody', 'seized', 'nums'].includes(f.k)) continue;
+    if (textOf(f, entry.data[f.k]) && f.k !== 'name') continue;
+    if (f.type === 'photo') entry.data[f.k] = { o: await copyBlob(v.o), c: await copyBlob(v.c) };
+    else if (f.type === 'images') entry.data[f.k] = await Promise.all(v.map(async x => ({ id: await copyBlob(x.id) })));
+    else entry.data[f.k] = JSON.parse(JSON.stringify(v));
+  }
+  touch(); toast('تم الربط ونُسخت بياناته. عدّل ما تغير.');
+}
+async function copyBlob(id) { const r = await get('blobs', id), nid = uid(); await put('blobs', { ...r, id: nid }); ed.added.push(nid); return nid; }
+
+/* ===== الخطوات ===== */
+function stepCase() {
+  const dupe = h('div');
+  const check = () => {
+    const o = norm(ed.c.shared.orig), hit = o && cases.find(c => c.id !== ed.c.id && norm(c.shared.orig) === o);
+    dupe.replaceChildren(...(hit ? [h('div', { class: 'card warn' }, `رقم الملف الأصلي مسجل من قبل في القضية \u200E${hit.no || 'مسودة'}`)] : []));
+  };
+  check();
+  const box = h('div', { oninput: check }, h('h3', null, 'البيانات المشتركة لكل أصحاب الملف'), dupe, form('case', ed.c.shared, editor));
+  return box;
+}
+function addAccused(focus) {
+  ed.c.accused.push({ n: ed.c.next++, pid: uid(), data: {} }); touch(); editor();
+  if (focus) { const i = app.querySelectorAll('[data-name]'); i[i.length - 1].focus(); }
+}
+function removeAccused(a) {
+  const n = ed.c.mentions.filter(m => m.by === a.n).length;
+  if (!confirm(`حذف ${a.data.name || 'هذا الاسم'}${n ? ` ومعه ${n} من المذكورين` : ''}؟`)) return;
+  for (const f of cfg.person) { const v = a.data[f.k]; if (v && f.type === 'photo') dropPhoto(v); if (v && f.type === 'images') v.forEach(x => ed.removed.push(x.id)); }
+  ed.c.mentions.filter(m => m.by === a.n).forEach(dropMentionMedia);
+  ed.c.mentions = ed.c.mentions.filter(m => m.by !== a.n);
+  ed.c.accused = ed.c.accused.filter(x => x !== a);
+  ed.c.files.forEach(f => f.owners = f.owners.filter(o => o !== a.n));
+  ed.who = 0; touch(); editor();
+}
+function dropMentionMedia(m) { for (const f of cfg.mention) { const v = m.data[f.k]; if (v && f.type === 'photo') dropPhoto(v); if (v && f.type === 'images') v.forEach(x => ed.removed.push(x.id)); } }
+function stepNames() {
+  return h('div', null, h('h3', null, 'أصحاب الملف (المتهمون) — كل اسم في خانة'),
+    ed.c.accused.map((a, i) => {
+      const s = suggestions(a, 'person', editor);
+      return h('div', { class: 'card' }, h('div', { class: 'row' }, h('b', null, i + 1),
+        h('input', { type: 'text', class: 'g', 'data-name': '1', value: a.data.name || '', placeholder: 'الاسم الرباعي واللقب', oninput: e => { a.data.name = e.target.value; touch(); s.draw(); } }),
+        btn('✕', () => removeAccused(a), 's x')), s.box);
+    }),
+    h('div', { class: 'row' }, btn('➕ إضافة اسم', () => addAccused(true), 'g')));
+}
+function whoChips() {
+  return h('div', { class: 'chips' }, ed.c.accused.map((a, i) => btn(`${a.data.name || 'اسم ' + (i + 1)}${live('person').filter(f => textOf(f, a.data[f.k])).length > 1 ? ' ✓' : ''}`, () => { ed.who = i; editor(); }, i === ed.who ? 'on' : '')));
+}
+function noNames() { return h('div', { class: 'card' }, 'أضف أسماء أصحاب الملف أولاً.', h('div', { class: 'row' }, btn('الذهاب إلى الأسماء', () => go(1)))); }
+function stepDetails() {
+  if (!ed.c.accused.length) return noNames();
+  ed.who = Math.min(ed.who, ed.c.accused.length - 1);
+  const a = ed.c.accused[ed.who], s = suggestions(a, 'person', editor);
+  return h('div', { oninput: e => { if (e.target.closest('[data-k=name],[data-k=nid],[data-k=phones]')) s.draw(); } }, whoChips(), s.box, form('person', a.data, editor),
+    ed.who < ed.c.accused.length - 1 ? btn('المتهم التالي ⬅', () => { ed.who++; editor(); scrollTo(0, 0); }) : null);
+}
+function stepMentions() {
+  if (!ed.c.accused.length) return noNames();
+  ed.who = Math.min(ed.who, ed.c.accused.length - 1);
+  const a = ed.c.accused[ed.who];
+  return h('div', null, whoChips(), h('h3', null, `من ذكرهم ${a.data.name || ''} (جمع الاستدلالات)`),
+    ed.c.mentions.filter(m => m.by === a.n).map(m => h('div', { class: 'card' }, h('div', { class: 'row' },
+      h('span', { class: 'g', onclick: () => mentionDialog(m) }, h('b', null, m.data.name || '(بلا اسم)'), h('div', { class: 'hint' }, clean(m.data.said).slice(0, 90))),
+      btn('تعديل', () => mentionDialog(m), 's x'),
+      btn('✕', () => { if (confirm('حذف هذا المذكور؟')) { dropMentionMedia(m); ed.c.mentions = ed.c.mentions.filter(x => x !== m); touch(); editor(); } }, 's x')))),
+    h('div', { class: 'row' }, btn('➕ ذكر شخصاً', () => { const m = { id: uid(), by: a.n, pid: uid(), data: {} }; ed.c.mentions.push(m); touch(); mentionDialog(m); }, 'g')));
+}
+function mentionDialog(m) {
+  const box = h('div', { class: 'box' }), modal = h('div', { class: 'modal' }, box);
+  const close = () => { if (!textOf({ type: 'text' }, m.data.name) && !live('mention').some(f => f.type !== 'photo' && textOf(f, m.data[f.k]))) ed.c.mentions = ed.c.mentions.filter(x => x !== m); modal.remove(); editor(); };
+  const draw = () => {
+    const y = box.scrollTop, s = suggestions(m, 'mention', draw);
+    box.replaceChildren(h('div', { oninput: e => { if (e.target.closest('[data-k=name],[data-k=phones]')) s.draw(); } }, form('mention', m.data, draw)),
+      h('div', { class: 'row' }, btn('تم', close), btn('تم + مذكور آخر', () => { close(); const n = { id: uid(), by: m.by, pid: uid(), data: {} }; ed.c.mentions.push(n); mentionDialog(n); }, 's')));
+    const first = box.querySelector('[data-k=name]'); if (first) first.after(s.box);
+    box.scrollTop = y;
+  };
+  modal.dismiss = close;
+  draw(); document.body.append(modal);
+}
+function stepFiles() {
+  const c = ed.c;
+  return h('div', null, h('h3', null, 'الملفات المرفقة — أرفق الملف مرة واحدة وحدد من يخصهم'),
+    c.files.map(f => h('div', { class: 'card' }, h('div', { class: 'row' }, h('b', { class: 'g', style: 'overflow-wrap:anywhere' }, f.name),
+      btn('فتح', async () => openFile(f), 's x'), btn('✕', () => { if (confirm('حذف الملف؟')) { ed.removed.push(f.id); c.files = c.files.filter(x => x !== f); touch(); editor(); } }, 's x')),
+      c.accused.map(a => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: f.owners.includes(a.n), onchange: e => { f.owners = e.target.checked ? [...f.owners, a.n] : f.owners.filter(o => o !== a.n); touch(); } }), a.data.name || `اسم ${a.n}`)))),
+    h('div', { class: 'row' }, btn('📎 إرفاق ملفات', () => pick('', true, async files => {
+      for (const file of files) c.files.push({ id: await storeBlob(file), name: file.name, size: file.size, owners: c.accused.map(a => a.n) });
+      touch(); editor();
+    }), 'g')));
+}
+async function openFile(f) {
+  const u = await blobUrl(f.id);
+  h('a', { href: u, download: f.name }).click();
+  setTimeout(() => URL.revokeObjectURL(u), 60000);
+}
+function stepReview() {
+  const c = ed.c, items = [];
+  const miss = (title, scope, data, to) => {
+    const m = live(scope).filter(f => !textOf(f, data[f.k]) && !(data[f.k] && (f.type === 'photo' || f.type === 'images')));
+    if (m.length) items.push(h('div', { class: 'card', onclick: () => { to(); setTimeout(() => { const el = app.querySelector(`[data-k="${m[0].k}"]`); if (el) el.scrollIntoView({ block: 'center' }); }, 50); } },
+      h('b', null, title), h('div', { class: 'hint' }, 'فارغ: ' + m.map(f => f.label).join('، '))));
+  };
+  miss('بيانات القضية', 'case', c.shared, () => go(0));
+  c.accused.forEach((a, i) => miss(a.data.name || `اسم ${i + 1}`, 'person', a.data, () => { ed.who = i; go(2); }));
+  return h('div', null,
+    h('div', { class: 'card' }, `أصحاب الملف: ${c.accused.length} • المذكورون: ${c.mentions.length} • الملفات: ${c.files.length}`),
+    h('h3', null, 'الحقول الفارغة (اضغط للانتقال)'), items.length ? items : h('div', { class: 'hint ok' }, 'لا توجد حقول فارغة.'),
+    !ed.isNew && user.role === 'admin' ? h('div', { class: 'row' }, btn('حذف القضية', removeCase, 'd')) : null);
+}
+function badDates() {
+  const bad = [];
+  const scan = (scope, data) => live(scope).forEach(f => { if (f.type === 'date' && data[f.k] && data[f.k].raw) bad.push(f.label); });
+  scan('case', ed.c.shared); ed.c.accused.forEach(a => scan('person', a.data)); ed.c.mentions.forEach(m => scan('mention', m.data));
+  return bad;
+}
+let saving = false;
+async function save(final) {
+  if (saving) return;
+  const c = ed.c, bad = badDates();
+  if (bad.length) return toast('صحّح التاريخ: ' + bad.join('، '));
+  if (final) {
+    if (!c.shared.cdate) { go(0); return toast('أدخل تاريخ القضية'); }
+    if (!c.accused.length || c.accused.some(a => !clean(a.data.name))) { go(1); return toast('أدخل اسم كل صاحب ملف'); }
+  }
+  saving = true;
+  try {
+    tidy(cfg.case, c.shared); c.accused.forEach(a => tidy(cfg.person, a.data)); c.mentions.forEach(m => tidy(cfg.mention, m.data));
+    if (!c.no && c.shared.cdate) {
+      const y = c.shared.cdate.h.slice(0, 4);
+      counters[y] = (counters[y] || 0) + 1;
+      c.no = `${y}-${pad(counters[y], 4)}`;
+      await saveConfig();
+    }
+    if (final) c.draft = false;
+    c.updated = Date.now(); c.editedBy = user.name;
+    await put('cases', { id: c.id, ...await sealJSON(KEY, c) });
+    for (const id of ed.removed) await del('blobs', id);
+    const copy = JSON.parse(JSON.stringify(c)), i = cases.findIndex(x => x.id === c.id);
+    if (i >= 0) cases.splice(i, 1);
+    cases.unshift(copy);
+    ed.removed = []; ed.added = []; ed.dirty = false; ed.isNew = false;
+    toast(`تم الحفظ${c.no ? ' — رقم القضية \u200E' + c.no : ' كمسودة (الرقم يتولد بعد إدخال التاريخ)'}`);
+    final ? home() : editor();
+  } catch (e) {
+    toast(e && e.name === 'QuotaExceededError' ? 'مساحة الهاتف ممتلئة — لم يتم الحفظ' : 'لم يتم الحفظ: ' + (e && e.message || e));
+  } finally { saving = false; }
+}
+async function removeCase() {
+  if (!confirm('حذف القضية نهائياً مع صورها وملفاتها؟')) return;
+  const stored = cases.find(c => c.id === ed.c.id), ids = [...ed.added];
+  for (const c of [stored, ed.c]) {
+    c.files.forEach(f => ids.push(f.id));
+    for (const [scope, list] of [['person', c.accused], ['mention', c.mentions]]) for (const x of list) for (const f of cfg[scope]) {
+      const v = x.data[f.k]; if (v && f.type === 'photo') ids.push(v.o, v.c); if (v && f.type === 'images') v.forEach(y => ids.push(y.id));
+    }
+  }
+  await del('cases', stored.id);
+  for (const id of new Set(ids)) await del('blobs', id);
+  cases = cases.filter(c => c.id !== stored.id); home();
+}
+
+/* ===== التصدير ===== */
+function download(parts, name, type) {
+  const u = URL.createObjectURL(new Blob(parts, { type }));
+  h('a', { href: u, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(u), 120000);
+}
+const stamp = () => new Date().toISOString().slice(0, 16).replace(/[T:]/g, '-');
+async function doExport(kind) {
+  const list = found().slice().sort((a, b) => String(a.no).localeCompare(String(b.no)));
+  if (!list.length) return toast('لا توجد نتائج للتصدير');
+  const sortDates = kind === 'xlsx' && confirm('هل تريد أعمدة تاريخ إضافية للفرز في Excel؟\n(موافق = نعم، إلغاء = لا)');
+  if (!confirm(`سيتم تصدير ${list.length} قضية. الملف المصدّر غير مشفر، احفظه بحرص. متابعة؟`)) return;
+  toast('جاري التصدير…');
+  try {
+    const x = await buildExport({ cases: list, allCases: cases, fields: cfg, readBlob });
+    const out = [...x.media.values()].map(m => ({ name: m.path, data: m.data }));
+    if (kind === 'xlsx') out.unshift({ name: 'archive.xlsx', data: xlsx(sheetsFrom(x, sortDates)) });
+    else out.unshift({ name: 'report.html', data: htmlReport(x, query ? `نتائج البحث: ${query}` : 'أرشيف القضايا') });
+    download(zip(out), `${kind === 'xlsx' ? 'excel' : 'report'}-${stamp()}.zip`, 'application/zip');
+    toast('تم. فك ضغط الملف ثم افتحه.');
+  } catch (e) { toast('تعذر التصدير: ' + (e.message || e)); }
+}
+
+/* النسخة الاحتياطية: تبقى مشفرة */
+async function backup() {
+  toast('جاري تجهيز النسخة…');
+  const enc = r => ({ ...r, iv: b64(r.iv), data: b64(r.data) });
+  const blobs = await all('blobs'), config = await get('meta', 'config');
+  const head = te.encode(JSON.stringify({ app: 'caseArchive', v: 1, users, config: enc(config), cases: (await all('cases')).map(enc), blobs: blobs.map(b => ({ id: b.id, type: b.type, iv: b64(b.iv), len: b.data.byteLength })) }));
+  const len = new Uint8Array(4); new DataView(len.buffer).setUint32(0, head.length);
+  download([len, head, ...blobs.map(b => b.data)], `backup-${stamp()}.bak`, 'application/octet-stream');
+}
+function restore() {
+  pick('', false, async ([file]) => {
+    const n = new DataView(await file.slice(0, 4).arrayBuffer()).getUint32(0);
+    let o;
+    try { o = JSON.parse(await file.slice(4, 4 + n).text()); if (o.app !== 'caseArchive') throw 0; } catch (_) { return toast('هذا ليس ملف نسخة احتياطية'); }
+    if (file.size !== 4 + n + o.blobs.reduce((a, b) => a + b.len, 0)) return toast('ملف النسخة ناقص أو تالف');
+    if (!confirm('سيُستبدل كل ما في الأداة بمحتوى النسخة. متابعة؟')) return;
+    const dec = r => ({ ...r, iv: unb64(r.iv), data: unb64(r.data).buffer });
+    let p = 4 + n; const blobs = [];
+    for (const b of o.blobs) { blobs.push({ id: b.id, type: b.type, iv: unb64(b.iv), data: await file.slice(p, p + b.len).arrayBuffer() }); p += b.len; }
+    await run(STORES, 'readwrite', t => {
+      STORES.forEach(s => t.objectStore(s).clear());
+      t.objectStore('meta').put({ id: 'users', list: o.users }); t.objectStore('meta').put(dec(o.config));
+      o.cases.forEach(c => t.objectStore('cases').put(dec(c)));
+      blobs.forEach(b => t.objectStore('blobs').put(b));
+    });
+    alert('تم الاسترجاع. ادخل بكلمة سر النسخة.'); ed = null; location.reload();
+  });
+}
+
+/* ===== الحقول ===== */
+let scopeTab = 'case';
+function fieldsScreen() {
+  view = 'fields';
+  const list = cfg[scopeTab];
+  const commit = async () => { await saveConfig(); fieldsScreen(); };
+  const move = (i, d) => { const j = i + d; if (j < 0 || j >= list.length) return; [list[i], list[j]] = [list[j], list[i]]; commit(); };
+  const label = h('input', { type: 'text', placeholder: 'اسم الحقل الجديد' });
+  const type = h('select', null, Object.entries(TYPES).map(([v, t]) => h('option', { value: v }, t)));
+  const extra = h('input', { type: 'text', placeholder: 'للقائمة: الخيارات، وللجدول: أسماء الأعمدة (افصل بفاصلة)' });
+  const split = s => s.split(/[,،]/).map(clean).filter(Boolean);
+  show(top_('الحقول', home),
+    h('div', { class: 'chips' }, [['case', 'المشتركة'], ['person', 'الخاصة بالمتهم'], ['mention', 'المذكور']].map(([k, t]) => btn(t, () => { scopeTab = k; fieldsScreen(); }, k === scopeTab ? 'on' : ''))),
+    h('div', { class: 'card' }, h('b', null, 'إضافة حقل'), h('div', { class: 'row' }, label), h('div', { class: 'row' }, type), h('div', { class: 'row' }, extra),
+      h('div', { class: 'row' }, btn('➕ إضافة', () => {
+        const l = clean(label.value), t = type.value, o = split(extra.value);
+        if (!l) return toast('اكتب اسم الحقل');
+        if (t === 'select' && !o.length) return toast('اكتب الخيارات');
+        list.push(F('f' + uid(), l, t, t === 'select' ? { options: o } : t === 'list' ? { cols: o.length ? o : ['القيمة', 'البيان'] } : {}));
+        commit(); toast('أضيف الحقل في آخر القائمة');
+      }, 'g'))),
+    list.map((f, i) => h('div', { class: 'card', style: f.off ? 'opacity:.55' : null },
+      h('div', { class: 'row' }, h('span', { class: 'g' }, h('b', null, f.label), h('div', { class: 'hint' }, TYPES[f.type] + (f.off ? ' — مخفي (بياناته محفوظة)' : ''))),
+        btn('▲', () => move(i, -1), 's x'), btn('▼', () => move(i, 1), 's x'),
+        btn('تسمية', () => { const t = clean(prompt('الاسم الجديد', f.label)); if (t) { f.label = t; commit(); } }, 's x'),
+        f.type === 'select' ? btn('خيارات', () => { const t = prompt('الخيارات (افصل بفاصلة)', (f.options || []).join('، ')); if (t !== null) { f.options = split(t); commit(); } }, 's x') : null,
+        f.fixed ? null : btn(f.off ? 'إظهار' : 'إخفاء', () => { f.off = !f.off; commit(); }, 's x'))))
+  );
+}
+
+/* ===== المستخدمون ===== */
+const saveUsers = () => put('meta', { id: 'users', list: users });
+function usersScreen() {
+  view = 'users';
+  show(top_('المستخدمون', home),
+    authCard('مستخدم جديد', [['اسم المستخدم', 'text'], ['كلمة السر (8 أحرف على الأقل)', 'password']], 'إضافة', async ([n, p]) => {
+      n = clean(n);
+      if (!n || p.length < 8) return 'اسم وكلمة سر من 8 أحرف على الأقل';
+      if (users.some(u => u.name === n)) return 'الاسم موجود';
+      users.push({ name: n, role: 'entry', canExport: false, ...await wrapFor(KEY, p) });
+      await saveUsers(); usersScreen();
+    }),
+    users.map(u => h('div', { class: 'card' }, h('b', null, u.name, u.role === 'admin' ? ' — مدير' : ''),
+      u === user ? null : h('div', null,
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: u.role === 'admin', onchange: async e => { u.role = e.target.checked ? 'admin' : 'entry'; if (u.role === 'admin') u.canExport = true; await saveUsers(); usersScreen(); } }), 'مدير'),
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: u.canExport, onchange: async e => { u.canExport = e.target.checked; await saveUsers(); } }), 'يسمح له بالتصدير'),
+        h('div', { class: 'row' }, btn('كلمة سر جديدة', async () => { const p = prompt('كلمة السر الجديدة (8 أحرف على الأقل)'); if (!p) return; if (p.length < 8) return toast('قصيرة'); Object.assign(u, await wrapFor(KEY, p)); await saveUsers(); toast('تم'); }, 's'),
+          btn('حذف', async () => { if (confirm('حذف المستخدم ' + u.name + '؟')) { users = users.filter(x => x !== u); await saveUsers(); usersScreen(); } }, 'd')))))
+  );
+}
+function myPassword() {
+  view = 'password';
+  show(top_('تغيير كلمة السر', home), authCard('كلمة السر', [['الحالية', 'password'], ['الجديدة (8 أحرف على الأقل)', 'password']], 'تغيير', async ([a, b]) => {
+    try { await unwrap(user, a); } catch (_) { return 'الحالية غير صحيحة'; }
+    if (b.length < 8) return 'الجديدة قصيرة';
+    Object.assign(user, await wrapFor(KEY, b)); await saveUsers(); toast('تم التغيير'); home();
+  }));
+}
+
+boot().catch(e => app.textContent = 'خطأ في التشغيل: ' + (e.message || e));
