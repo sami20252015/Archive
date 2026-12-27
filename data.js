@@ -28,9 +28,10 @@ function peopleScreen(select) {
   view = 'people'; ed = null;
   if (select !== undefined) { listState.select = select; listState.picked.clear(); listState.limit = 50; }
   const box = h('div'), foot = h('div');
+  let shownRows = [];
   const draw = () => {
     const fs = live('person'), cf = live('case');
-    let rows = [];
+    let rows = shownRows = [];
     for (const c of realCases()) {
       if (listState.filter === 'draft' && !c.draft) continue;
       if (listState.filter === 'done' && c.draft) continue;
@@ -38,6 +39,7 @@ function peopleScreen(select) {
       for (const a of c.accused) if (matches(fs, a.data, `${c.no} ${shared}`)) rows.push({ c, a });
     }
     box.replaceChildren(h('div', { class: 'hint' }, `${rows.length} اسم`),
+      !listState.select && rows.length && user.canExport ? h('div', { class: 'row', style: 'margin:0 0 10px' }, btn('📄 تقرير PDF لهذه القائمة', () => reportScreen(itemsFromPeople(rows), () => peopleScreen()), 's g')) : '',
       ...rows.slice(0, listState.limit).map(({ c, a }) => {
         const key = c.id + ':' + a.n, on = listState.picked.has(key);
         return h('div', { class: 'card item' + (on ? ' picked' : ''), onclick: () => {
@@ -49,13 +51,18 @@ function peopleScreen(select) {
           h('span', { class: 'pill ' + (c.draft ? 'gold' : '') }, c.no ? '\u200E' + c.no : 'مسودة'));
       }), ...[moreButton(rows.length, draw)].filter(Boolean));
     const n = listState.picked.size;
-    foot.replaceChildren(...(listState.select ? [h('div', { class: 'bar' }, btn(`جمعهم في قضية (${n})`, mergePicked), btn('إلغاء', () => peopleScreen(false), 's'))] : [nav('people')]));
+    foot.replaceChildren(...(listState.select ? [h('div', { class: 'bar' }, btn(`جمعهم في قضية (${n})`, mergePicked), user.canExport ? btn(`تقرير PDF (${n})`, () => {
+      const chosen = [];
+      for (const c of realCases()) for (const a of c.accused) if (listState.picked.has(c.id + ':' + a.n)) chosen.push({ c, a });
+      if (!chosen.length) return toast('حدد اسماً على الأقل', 'warn');
+      reportScreen(itemsFromPeople(chosen), () => peopleScreen());
+    }) : null, btn('إلغاء', () => peopleScreen(false), 's'))] : [nav('people')]));
   };
   show(top_('المتهمون الأساسيون', home),
     searchBox(draw),
     h('div', { class: 'chips' }, [['all', 'الكل'], ['draft', 'مسودات'], ['done', 'مكتملة']].map(([k, t]) => btn(t, () => { listState.filter = k; listState.limit = 50; peopleScreen(); }, listState.filter === k ? 'on' : '')),
-      listState.select ? null : btn('✔ تحديد للجمع', () => peopleScreen(true))),
-    listState.select ? h('div', { class: 'card warn' }, 'ابحث وأشّر على الأسماء التي تخص قضية واحدة، ثم اضغط «جمعهم». يبقى التأشير محفوظاً أثناء تغيير البحث.') : null,
+      listState.select ? null : btn('✔ تحديد أسماء', () => peopleScreen(true))),
+    listState.select ? h('div', { class: 'card warn' }, 'ابحث وأشّر على الأسماء، ثم اختر: «جمعهم في قضية» أو «تقرير PDF». يبقى التأشير محفوظاً أثناء تغيير البحث.') : null,
     box, foot);
   draw();
 }
@@ -111,6 +118,7 @@ function mentionsScreen(tab) {
       if (matches(fs, m.data, `${who || ''} ${c.no}`)) rows.push({ c, m, by, who });
     }
     box.replaceChildren(h('div', { class: 'hint' }, `${rows.length} مذكور`),
+      rows.length && user.canExport ? h('div', { class: 'row', style: 'margin:0 0 10px' }, btn('📄 تقرير PDF لهذه القائمة', () => reportScreen({ people: [], mentions: rows.map(({ c, m, by }) => ({ c, m, by })) }, () => mentionsScreen()), 's g')) : '',
       ...rows.slice(0, listState.limit).map(({ c, m, by, who }) => h('div', { class: 'card item', onclick: () => free ? orphanCard(c) : edit(c, 3, c.accused.indexOf(by), () => mentionsScreen()) },
         avatar(m.data), h('div', { class: 'g' }, h('b', null, m.data.name || '(بلا اسم)'), h('div', { class: 'hint' }, `ذكره: ${who || 'غير معروف'}`, m.data.class ? ` • ${m.data.class}` : '')),
         h('span', { class: 'pill ' + (free ? 'gold' : '') }, free ? 'ربط' : c.no ? '\u200E' + c.no : 'مسودة'))), ...[moreButton(rows.length, draw)].filter(Boolean));

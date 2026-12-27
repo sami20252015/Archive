@@ -114,7 +114,8 @@ function home() {
   const draw = () => {
     dash.hidden = !!query.trim();
     const r = query.trim() ? found() : real.slice(0, 5);
-    list.replaceChildren(h('h3', null, query.trim() ? `نتائج البحث (${r.length})` : 'آخر القضايا'), ...r.slice(0, 100).map(caseCard),
+    list.replaceChildren(h('h3', null, query.trim() ? `نتائج البحث (${r.length})` : 'آخر القضايا'),
+      query.trim() && r.length && user.canExport ? h('div', { class: 'row', style: 'margin:0 0 10px' }, btn('📄 تقرير PDF لهذه النتائج', () => reportScreen(itemsFromCases(r)), 'g')) : '', ...r.slice(0, 100).map(caseCard),
       r.length ? '' : h('div', { class: 'empty' }, icon('folder'), h('div', null, query.trim() ? 'لا توجد نتائج' : 'ابدأ بإضافة قضية أو استيراد قائمة')),
       r.length > 100 ? h('div', { class: 'hint' }, 'تظهر أول 100 نتيجة. ضيّق البحث.') : '');
   };
@@ -149,7 +150,7 @@ function moreScreen() {
   show(top_('المزيد', home),
     h('h3', null, 'البيانات'),
     row('استيراد من Excel', 'أساسيين ومذكورين', 'in', 'c6', importScreen),
-    user.canExport ? row('التصدير', 'Excel وتقرير HTML', 'out', 'c4', exportScreen) : null,
+    user.canExport ? row('التصدير', 'Excel وتقارير PDF', 'out', 'c4', exportScreen) : null,
     admin ? row('الأعمدة والحقول', 'إضافة وتسمية وترتيب', 'columns', 'c2', fieldsScreen) : null,
     admin ? row('النسخ الاحتياطي', 'احفظ أرشيفك خارج الهاتف', 'shield', 'c1', backupScreen) : null,
     admin ? row('استرجاع نسخة', 'يستبدل البيانات الحالية', 'back', 'c3', restore) : null,
@@ -161,7 +162,7 @@ function moreScreen() {
     choose('المظهر', 'theme', [['light', 'فاتح'], ['dark', 'داكن']], document.documentElement.dataset.theme),
     choose('حجم الخط', 'size', [[15, 'صغير'], [16, 'متوسط'], [18, 'كبير']], look.size || 16),
     choose('القفل التلقائي', 'lock', [[5, '5 دقائق'], [10, '10'], [30, '30']], look.lock || 10),
-    h('div', { class: 'hint center' }, 'الإصدار 3'), nav('more'));
+    h('div', { class: 'hint center' }, 'الإصدار 4'), nav('more'));
 }
 function exportScreen() {
   view = 'exportMenu'; ed = null;
@@ -171,8 +172,8 @@ function exportScreen() {
   show(top_('التصدير', home),
     h('div', { class: 'card' }, h('label', { class: 'l' }, 'تصدير جزء فقط؟ اكتب كلمة بحث'), h('input', { type: 'text', value: query, placeholder: 'اتركه فارغاً لتصدير الكل', oninput: e => { query = e.target.value; draw(); } }), count),
     h('div', { class: 'grid two' },
-      h('button', { type: 'button', class: 'tile', onclick: () => doExport('xlsx') }, h('span', { class: 'tc c1' }, icon('columns')), h('b', null, 'ملف Excel')),
-      h('button', { type: 'button', class: 'tile', onclick: () => doExport('html') }, h('span', { class: 'tc c2' }, icon('folder')), h('b', null, 'تقرير HTML'))),
+      h('button', { type: 'button', class: 'tile', onclick: doExport }, h('span', { class: 'tc c1' }, icon('columns')), h('b', null, 'ملف Excel')),
+      h('button', { type: 'button', class: 'tile', onclick: () => reportScreen(itemsFromCases(found()), exportScreen) }, h('span', { class: 'tc c4' }, icon('folder')), h('b', null, 'تقرير PDF'))),
     nav('more'));
 }
 
@@ -595,11 +596,11 @@ function partButtons(parts, label, make) {
     return h('div', { class: 'row' }, b);
   });
 }
-async function doExport(kind) {
+async function doExport() {
   const list = found().slice().sort((a, b) => String(a.no).localeCompare(String(b.no)));
   if (!list.length) return toast('لا توجد نتائج للتصدير');
   const withMedia = await ask('الصور والملفات', 'هل تريد تضمينها في التصدير؟', 'مع الصور', 'info', 'بيانات فقط');
-  const sortDates = kind === 'xlsx' && await ask('أعمدة الفرز', 'إضافة أعمدة تاريخ مستقلة للفرز في Excel؟', 'نعم', 'info', 'لا');
+  const sortDates = await ask('أعمدة الفرز', 'إضافة أعمدة تاريخ مستقلة للفرز في Excel؟', 'نعم', 'info', 'لا');
   view = 'export';
   show(top_('التصدير', home), h('div', { class: 'card' }, 'جاري الحساب…'));
   const sizes = withMedia ? await blobSizes() : new Map();
@@ -610,10 +611,9 @@ async function doExport(kind) {
     partButtons(parts, (p, i) => `الجزء ${i + 1} — ${p.length} قضية`, async (p, i) => {
       const x = await buildExport({ cases: p, allCases: cases, fields: cfg, readBlob: withMedia ? readBlob : async () => null });
       const out = [...x.media.values()].map(m => ({ name: m.path, data: m.data }));
-      if (kind === 'xlsx') out.unshift({ name: 'archive.xlsx', data: xlsx(sheetsFrom(x, sortDates)) });
-      else out.unshift({ name: 'report.html', data: htmlReport(x, query ? `نتائج البحث: ${query}` : 'أرشيف القضايا') });
-      const name = `${kind === 'xlsx' ? 'excel' : 'report'}-${time}-${i + 1}of${parts.length}`;
-      if (!withMedia && kind === 'xlsx') download([out[0].data], name + '.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      out.unshift({ name: 'archive.xlsx', data: xlsx(sheetsFrom(x, sortDates)) });
+      const name = `excel-${time}-${i + 1}of${parts.length}`;
+      if (!withMedia) download([out[0].data], name + '.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       else download(zip(out), name + '.zip', 'application/zip');
     }));
 }

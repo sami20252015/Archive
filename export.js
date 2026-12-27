@@ -185,32 +185,3 @@ function sheetsFrom(x, sortDates) {
   return [first, second];
 }
 
-/* تقرير HTML للطباعة والقراءة */
-function htmlReport(x, title) {
-  const e = X, br = s => e(s).replace(/\n/g, '<br>');
-  const table = (scope, data) => '<table>' + x.live(scope).filter(f => textOf(f, data[f.k])).map(f => `<tr><th>${e(f.label)}</th><td>${br(textOf(f, data[f.k]))}</td></tr>`).join('') + '</table>';
-  const pics = (scope, media) => x.live(scope).map(f => {
-    const m = media[f.k];
-    if (f.type === 'photo' && m && m.thumb) return `<img src="data:image/jpeg;base64,${b64(m.thumb)}">`;
-    return '';
-  }).join('');
-  const links = paths => paths.map(p => `<a href="${relUrl(p.path)}">${e(p.name)}</a>`).join('');
-  const extra = (scope, media) => links(x.live(scope).flatMap(f => f.type === 'photo' && media[f.k] && media[f.k].path ? [{ path: media[f.k].path, name: f.label }] : f.type === 'images' && media[f.k] ? media[f.k].map((path, i) => ({ path, name: `${f.label} ${i + 1}` })) : []));
-  const cards = x.people.map(p => {
-    const said = x.mentions.filter(m => m.c === p.c && m.m.by === p.a.n);
-    const about = x.mentions.filter(m => m.m.pid === p.a.pid && m.m.by !== undefined);
-    return `<section><header>${pics('person', p.media)}<div><h2>${e(p.a.data.name || '')}</h2><p>${e(p.code)}</p>${p.also ? `<p class="also">${br(p.also)}</p>` : ''}</div></header>
-<h3>بيانات القضية</h3>${table('case', p.c.shared)}<h3>بياناته</h3>${table('person', p.a.data)}
-${said.length ? `<h3>من ذكرهم (${said.length})</h3>` + said.map(m => `<div class="m">${pics('mention', m.media)}${table('mention', m.m.data)}${extra('mention', m.media)}</div>`).join('') : ''}
-${about.length ? '<h3>من ذكره</h3>' + about.map(m => `<div class="m"><b>${e(m.by ? m.by.data.name : '')}</b> — ${e(m.c.no || 'مسودة')}<br>${br(clean(m.m.data.said))}</div>`).join('') : ''}
-<div class="files">${links(p.files)}${extra('person', p.media)}</div></section>`;
-  }).join('');
-  const free = x.mentions.filter(m => m.c.orphan).map(m => `<div class="m"><b>ذكره: ${e(m.by.data.name || '—')}</b>${table('mention', m.m.data)}</div>`).join('');
-  return `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${e(title)}</title><style>
-body{font-family:system-ui,Arial,sans-serif;background:#eef1f0;color:#17211f;margin:0;padding:12px}main{max-width:820px;margin:auto}
-section{background:#fff;border-radius:12px;padding:16px;margin-bottom:16px;border-top:6px solid #14433d}
-header{display:flex;gap:14px;align-items:flex-start}img{width:100px;height:150px;object-fit:cover;border-radius:8px}h2{margin:0}h3{color:#14433d;border-bottom:2px solid #d5dddb;padding-bottom:4px}
-table{width:100%;border-collapse:collapse;margin:4px 0}th,td{border:1px solid #d5dddb;padding:6px 8px;text-align:right;vertical-align:top;overflow-wrap:anywhere}th{width:34%;background:#f3f6f5}
-.m{border:1px solid #d5dddb;border-radius:8px;padding:8px;margin-bottom:8px}.also{color:#8a5a00}.files a{display:inline-block;margin:4px 0 0 10px}
-@media print{body{background:#fff;padding:0}section{break-before:page}section:first-of-type{break-before:auto}}</style></head><body><main><h1>${e(title)}</h1>${cards}${free ? `<section><h2>مذكورون غير مربوطين</h2>${free}</section>` : ''}</main></body></html>`;
-}
