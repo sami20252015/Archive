@@ -101,7 +101,7 @@ async function buildExport(env) {
   /* أين ورد كل شخص (من كل القاعدة) */
   const seen = new Map();
   for (const c of env.allCases) {
-    const add = (pid, role) => { if (!seen.has(pid)) seen.set(pid, []); seen.get(pid).push({ id: c.id, text: `${role} في \u200E${c.no || 'مسودة'}` }); };
+    const add = (pid, role) => { if (c.orphan) return; if (!seen.has(pid)) seen.set(pid, []); seen.get(pid).push({ id: c.id, text: `${role} في \u200E${c.no || 'مسودة'}` }); };
     c.accused.forEach(a => add(a.pid, 'أساسي'));
     c.mentions.forEach(m => add(m.pid, 'مذكور'));
   }
@@ -132,8 +132,8 @@ async function buildExport(env) {
       people.push({ c, a, code, media: await media_('person', a.data, `${a.n} ${a.data.name || ''}`), files: files.filter(f => f.owners.includes(a.n)), also: others(a.pid, c.id) });
     }
     for (const [i, m] of c.mentions.entries()) {
-      const by = c.accused.find(a => a.n === m.by);
-      mentions.push({ c, m, by, code: by ? `${c.no || c.id}-م${by.n}` : '', media: await media_('mention', m.data, `مذكور ${i + 1} ${m.data.name || ''}`), also: others(m.pid, c.id) });
+      const by = c.accused.find(a => a.n === m.by) || (c.orphan ? { data: { name: m.byName } } : undefined);
+      mentions.push({ c, m, by, code: by && by.n ? `${c.no || c.id}-م${by.n}` : '', media: await media_('mention', m.data, `مذكور ${i + 1} ${m.data.name || ''}`), also: others(m.pid, c.id) });
     }
   }
   return { people, mentions, media, live };
@@ -175,12 +175,12 @@ function sheetsFrom(x, sortDates) {
   const nFiles = Math.max(0, ...x.people.map(p => p.files.length));
   const fileCols = Array.from({ length: nFiles }, (_, i) => ({ t: `ملف ${i + 1}`, v: r => r.files[i] ? { t: r.files[i].name, url: relUrl(r.files[i].path) } : '' }));
   const first = sheet('الأساسيين', 'person', x.people,
-    [{ t: 'الرمز', v: r => r.code }, { t: 'رقم القضية', v: r => r.c.no || 'مسودة' }],
+    [{ t: 'الرمز', v: r => r.code }, { t: 'رقم القضية', v: r => r.c.no || (r.c.orphan ? 'غير مربوط' : 'مسودة') }],
     [{ t: 'عدد المذكورين', v: r => String(r.c.mentions.filter(m => m.by === r.a.n).length) }, ...fileCols, { t: 'ورد أيضاً في', v: r => r.also }]);
   const rowOf = new Map(x.people.map(p => [p.code, p.row]));
   const second = sheet('المذكورين', 'mention', x.mentions,
     [{ t: 'رمز من ذكره', v: r => rowOf.has(r.code) ? { t: r.code, loc: `'الأساسيين'!A${rowOf.get(r.code)}` } : r.code },
-      { t: 'ذكره', v: r => r.by ? r.by.data.name || '' : '' }, { t: 'رقم القضية', v: r => r.c.no || 'مسودة' }],
+      { t: 'ذكره', v: r => r.by ? r.by.data.name || '' : '' }, { t: 'رقم القضية', v: r => r.c.no || (r.c.orphan ? 'غير مربوط' : 'مسودة') }],
     [{ t: 'ورد أيضاً في', v: r => r.also }]);
   return [first, second];
 }
@@ -205,11 +205,12 @@ ${said.length ? `<h3>من ذكرهم (${said.length})</h3>` + said.map(m => `<di
 ${about.length ? '<h3>من ذكره</h3>' + about.map(m => `<div class="m"><b>${e(m.by ? m.by.data.name : '')}</b> — ${e(m.c.no || 'مسودة')}<br>${br(clean(m.m.data.said))}</div>`).join('') : ''}
 <div class="files">${links(p.files)}${extra('person', p.media)}</div></section>`;
   }).join('');
+  const free = x.mentions.filter(m => m.c.orphan).map(m => `<div class="m"><b>ذكره: ${e(m.by.data.name || '—')}</b>${table('mention', m.m.data)}</div>`).join('');
   return `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${e(title)}</title><style>
 body{font-family:system-ui,Arial,sans-serif;background:#eef1f0;color:#17211f;margin:0;padding:12px}main{max-width:820px;margin:auto}
 section{background:#fff;border-radius:12px;padding:16px;margin-bottom:16px;border-top:6px solid #14433d}
 header{display:flex;gap:14px;align-items:flex-start}img{width:100px;height:150px;object-fit:cover;border-radius:8px}h2{margin:0}h3{color:#14433d;border-bottom:2px solid #d5dddb;padding-bottom:4px}
 table{width:100%;border-collapse:collapse;margin:4px 0}th,td{border:1px solid #d5dddb;padding:6px 8px;text-align:right;vertical-align:top;overflow-wrap:anywhere}th{width:34%;background:#f3f6f5}
 .m{border:1px solid #d5dddb;border-radius:8px;padding:8px;margin-bottom:8px}.also{color:#8a5a00}.files a{display:inline-block;margin:4px 0 0 10px}
-@media print{body{background:#fff;padding:0}section{break-before:page}section:first-of-type{break-before:auto}}</style></head><body><main><h1>${e(title)}</h1>${cards}</main></body></html>`;
+@media print{body{background:#fff;padding:0}section{break-before:page}section:first-of-type{break-before:auto}}</style></head><body><main><h1>${e(title)}</h1>${cards}${free ? `<section><h2>مذكورون غير مربوطين</h2>${free}</section>` : ''}</main></body></html>`;
 }

@@ -47,15 +47,16 @@ async function loadAll() {
   const c = await get('meta', 'config');
   const o = c ? await openJSON(KEY, c) : { fields: defaultFields(), counters: {} };
   cfg = o.fields; counters = o.counters;
+  if (addNewFields(cfg)) await saveConfig();
   cases = await Promise.all((await all('cases')).map(r => openJSON(KEY, r)));
-  cases.sort((a, b) => b.updated - a.updated);
+  cases.sort((a, b) => b.updated - a.updated || (a.order || 0) - (b.order || 0));
 }
 const saveConfig = async () => (cacheGen++, put('meta', { id: 'config', ...await sealJSON(KEY, { fields: cfg, counters }) }));
 
 /* قفل تلقائي دون ضياع ما على الشاشة */
 let lastTouch = Date.now();
 ['pointerdown', 'keydown'].forEach(t => addEventListener(t, () => lastTouch = Date.now(), true));
-setInterval(() => { if (user && Date.now() - lastTouch > 10 * 60e3) lock(); }, 20000);
+setInterval(() => { const min = applyLook().lock || 10; if (user && Date.now() - lastTouch > min * 60e3) lock(); }, 20000);
 function lock() {
   if ($('#lock')) return;
   document.activeElement && document.activeElement.blur();
@@ -64,7 +65,7 @@ function lock() {
   const o = h('div', { id: 'lock' }, authCard(`مقفل — ${user.name}`, [['كلمة السر', 'password']], 'فتح', async ([p]) => {
     try { await unwrap(user, p); } catch (_) { return 'كلمة السر غير صحيحة'; }
     o.remove(); app.inert = false; document.querySelectorAll('.modal').forEach(m => m.inert = false); lastTouch = Date.now();
-  }, h('div', { class: 'row' }, btn('خروج', () => { if (!ed || !ed.dirty || confirm('التعديلات غير المحفوظة ستضيع. خروج؟')) { ed = null; location.reload(); } }, 's'))));
+  }, h('div', { class: 'row' }, btn('خروج', async () => { if (!ed || !ed.dirty || await ask('خروج', 'التعديلات غير المحفوظة ستضيع.', 'خروج', 'del')) { ed = null; location.reload(); } }, 's'))));
   document.body.append(o);
 }
 addEventListener('beforeunload', e => { if (ed && ed.dirty) { e.preventDefault(); e.returnValue = ''; } });
@@ -76,8 +77,14 @@ addEventListener('popstate', () => {
   if (ed) { if (ed.step > 0) { ed.step--; editor(); } else leave(); } else if (view !== 'home') home();
 });
 
-const top_ = (title, back) => h('div', { class: 'top' }, back ? btn('رجوع', back, 's x') : null, h('b', null, title), btn('قفل', lock, 's x'));
-function show(...nodes) { app.replaceChildren(...nodes.flat().filter(Boolean)); }
+const top_ = (title, back) => h('div', { class: 'top' }, back ? h('button', { type: 'button', class: 'iconbtn', 'aria-label': 'رجوع', onclick: back }, icon('back')) : h('span', { class: 'logo' }, icon('shield')), h('b', null, title), h('button', { type: 'button', class: 'iconbtn', 'aria-label': 'قفل', onclick: lock }, icon('lock')));
+function show(...nodes) { app.replaceChildren(...nodes.flat(2).filter(Boolean)); }
+function nav(active) {
+  const item = (key, label, ic, fn) => h('button', { type: 'button', class: active === key ? 'on' : '', onclick: fn }, icon(ic), h('span', null, label));
+  return h('nav', { class: 'nav' }, item('home', 'الرئيسية', 'home', home), item('people', 'الأساسيين', 'user', () => peopleScreen(false)),
+    h('button', { type: 'button', class: 'fab', 'aria-label': 'قضية جديدة', onclick: () => edit(null) }, icon('plus')),
+    item('mentions', 'المذكورين', 'users', () => mentionsScreen()), item('more', 'المزيد', 'gear', moreScreen));
+}
 
 /* ===== الرئيسية والبحث ===== */
 const searchCache = new WeakMap();
@@ -87,69 +94,107 @@ function caseBlob(c) {
   if (hit && hit.gen === cacheGen) return hit.text;
   const t = [c.no || 'مسودة', ...live('case').map(f => textOf(f, c.shared[f.k]))];
   c.accused.forEach(a => live('person').forEach(f => t.push(textOf(f, a.data[f.k]))));
-  c.mentions.forEach(m => live('mention').forEach(f => t.push(textOf(f, m.data[f.k]))));
+  c.mentions.forEach(m => { t.push(m.byName || ''); live('mention').forEach(f => t.push(textOf(f, m.data[f.k]))); });
   c.files.forEach(f => t.push(f.name));
   const text = norm(t.join(' | '));
   searchCache.set(c, { gen: cacheGen, text });
   return text;
 }
-function found() { const words = norm(query).split(' ').filter(Boolean); return words.length ? cases.filter(c => { const b = caseBlob(c); return words.every(w => b.includes(w)); }) : cases; }
+function found() { const w = norm(query).split(' ').filter(Boolean); return w.length ? cases.filter(c => { const b = caseBlob(c); return w.every(x => b.includes(x)); }) : cases; }
+const caseCard = c => h('div', { class: 'card item', onclick: () => c.orphan ? orphanCard(c) : edit(c) },
+  h('span', { class: 'av ' + (c.draft ? 'gold' : '') }, icon(c.orphan ? 'link' : 'folder')),
+  h('div', { class: 'g' }, h('b', null, c.orphan ? c.mentions[0].data.name : c.accused.map(a => a.data.name).filter(Boolean).join('، ') || '(بلا أسماء)'),
+    h('div', { class: 'hint' }, c.orphan ? 'مذكور غير مربوط' : [dateText(c.shared.cdate), `مذكورون: ${c.mentions.length}`, c.files.length ? `ملفات: ${c.files.length}` : ''].filter(Boolean).join(' • '))),
+  h('span', { class: 'pill ' + (c.draft ? 'gold' : '') }, c.no ? '\u200E' + c.no : 'مسودة'));
 function home() {
   if (!history.state) history.pushState({ app: 1 }, '');
   view = 'home'; ed = null;
-  const list = h('div');
+  const real = realCases(), people = real.reduce((n, c) => n + c.accused.length, 0), ment = cases.reduce((n, c) => n + c.mentions.length, 0), free = orphans().length;
+  const list = h('div'), dash = h('div');
+  const draw = () => {
+    dash.hidden = !!query.trim();
+    const r = query.trim() ? found() : real.slice(0, 5);
+    list.replaceChildren(h('h3', null, query.trim() ? `نتائج البحث (${r.length})` : 'آخر القضايا'), ...r.slice(0, 100).map(caseCard),
+      r.length ? '' : h('div', { class: 'empty' }, icon('folder'), h('div', null, query.trim() ? 'لا توجد نتائج' : 'ابدأ بإضافة قضية أو استيراد قائمة')),
+      r.length > 100 ? h('div', { class: 'hint' }, 'تظهر أول 100 نتيجة. ضيّق البحث.') : '');
+  };
   let timer;
+  const stat = (n, label, cls, fn) => h('button', { type: 'button', class: 'stat ' + cls, onclick: fn }, h('b', null, n.toLocaleString('en')), h('span', null, label));
+  const tile = (label, ic, cls, fn) => h('button', { type: 'button', class: 'tile', onclick: fn }, h('span', { class: 'tc ' + cls }, icon(ic)), h('b', null, label));
   const last = h('div');
   get('meta', 'backed').then(b => {
-    if (cases.length && (!b || Date.now() - b.time > 864e5)) last.replaceChildren(h('div', { class: 'card warn' }, b ? `آخر نسخة احتياطية: ${new Date(b.time).toLocaleDateString('en-GB')}` : 'لم تأخذ نسخة احتياطية بعد'));
+    if (cases.length && user.role === 'admin' && (!b || Date.now() - b.time > 864e5)) last.replaceChildren(h('button', { type: 'button', class: 'banner', onclick: backupScreen }, icon('alert'), h('span', null, b ? `آخر نسخة احتياطية: ${new Date(b.time).toLocaleDateString('en-GB')}` : 'لم تأخذ نسخة احتياطية بعد'), h('b', null, 'انسخ الآن')));
   });
-  const draw = () => {
-    const r = found();
-    list.replaceChildren(h('div', { class: 'hint' }, `النتائج: ${r.length} من ${cases.length}`), ...r.slice(0, 200).map(c =>
-      h('div', { class: 'card', onclick: () => edit(c) },
-        h('b', null, c.no || 'بدون رقم', c.draft ? ' — مسودة' : ''),
-        h('div', null, c.accused.map(a => a.data.name).filter(Boolean).join('، ') || '(بلا أسماء)'),
-        h('div', { class: 'hint' }, `${dateText(c.shared.cdate)}  •  مذكورون: ${c.mentions.length}  •  ملفات: ${c.files.length}`))),
-      r.length > 200 ? h('div', { class: 'hint' }, 'تظهر أول 200 نتيجة. ضيّق البحث.') : '');
-  };
-  show(top_(`أرشيف القضايا — ${user.name}`),
-    h('div', { class: 'row' }, btn('➕ قضية جديدة', () => edit(null), 'g')),
-    h('div', { class: 'row' }, h('input', { type: 'text', class: 'g', placeholder: 'بحث: اسم، رقم، هاتف، أي شيء…', value: query, oninput: e => { query = e.target.value; clearTimeout(timer); timer = setTimeout(draw, 250); } })),
-    h('div', { class: 'row wrap' },
-      user.canExport ? btn('تصدير Excel', () => doExport('xlsx'), 's') : null,
-      user.canExport ? btn('تقرير HTML', () => doExport('html'), 's') : null,
-      user.role === 'admin' ? btn('الحقول', fieldsScreen, 's') : null,
-      user.role === 'admin' ? btn('المستخدمون', usersScreen, 's') : null,
-      user.role === 'admin' ? btn('نسخة احتياطية', backupScreen, 's') : null,
-      user.role === 'admin' ? btn('استرجاع', restore, 's') : null,
-      btn('كلمة سري', myPassword, 's'), btn('خروج', () => location.reload(), 's')),
-    user.role === 'admin' ? last : null, h('div', { class: 'hint' }, 'الإصدار 2'), list);
+  dash.append(
+    h('div', { class: 'stats' }, stat(real.length, 'القضايا', 'c1', () => peopleScreen(false)), stat(people, 'الأساسيون', 'c2', () => peopleScreen(false)), stat(ment, 'المذكورون', 'c3', () => mentionsScreen('linked')), stat(free, 'غير مربوطين', 'c4', () => mentionsScreen('free'))),
+    last,
+    h('div', { class: 'grid' },
+      tile('قضية جديدة', 'plus', 'c1', () => edit(null)), tile('الأساسيين', 'user', 'c2', () => peopleScreen(false)), tile('المذكورين', 'users', 'c3', () => mentionsScreen('linked')),
+      tile('جمع الأسماء', 'link', 'c5', () => peopleScreen(true)), tile('استيراد', 'in', 'c6', importScreen), user.canExport ? tile('تصدير', 'out', 'c4', exportScreen) : null));
+  show(top_('أرشيف القضايا'),
+    h('div', { class: 'hello' }, 'مرحباً، ', h('b', null, user.name)),
+    h('input', { type: 'text', class: 'search', placeholder: 'ابحث في كل شيء: اسم، رقم، هاتف…', value: query, oninput: e => { query = e.target.value; clearTimeout(timer); timer = setTimeout(draw, 250); } }),
+    dash, list, nav('home'));
   draw();
   /* تجهيز البحث مسبقاً دون تجميد الشاشة */
   let i = 0;
   const warm = () => { if (view !== 'home') return; const end = Date.now() + 30; while (i < cases.length && Date.now() < end) caseBlob(cases[i++]); if (i < cases.length) setTimeout(warm, 10); };
   setTimeout(warm, 100);
 }
+function moreScreen() {
+  view = 'more'; ed = null;
+  const admin = user.role === 'admin', look = applyLook();
+  const row = (label, sub, ic, cls, fn) => h('button', { type: 'button', class: 'menu', onclick: fn }, h('span', { class: 'tc ' + cls }, icon(ic)), h('span', { class: 'g' }, h('b', null, label), h('small', null, sub)));
+  const choose = (label, key, options, current) => h('div', { class: 'card' }, h('label', { class: 'l' }, label), h('div', { class: 'seg' }, options.map(([v, t]) => btn(t, () => { setLook(key, v); moreScreen(); }, String(v) === String(current) ? 'on' : ''))));
+  show(top_('المزيد', home),
+    h('h3', null, 'البيانات'),
+    row('استيراد من Excel', 'أساسيين ومذكورين', 'in', 'c6', importScreen),
+    user.canExport ? row('التصدير', 'Excel وتقرير HTML', 'out', 'c4', exportScreen) : null,
+    admin ? row('الأعمدة والحقول', 'إضافة وتسمية وترتيب', 'columns', 'c2', fieldsScreen) : null,
+    admin ? row('النسخ الاحتياطي', 'احفظ أرشيفك خارج الهاتف', 'shield', 'c1', backupScreen) : null,
+    admin ? row('استرجاع نسخة', 'يستبدل البيانات الحالية', 'back', 'c3', restore) : null,
+    h('h3', null, 'الحساب'),
+    admin ? row('المستخدمون', 'إضافة وصلاحيات', 'users', 'c5', usersScreen) : null,
+    row('كلمة سري', 'تغيير كلمة السر', 'lock', 'c2', myPassword),
+    row('تسجيل الخروج', user.name, 'x', 'c4', () => location.reload()),
+    h('h3', null, 'الإعدادات'),
+    choose('المظهر', 'theme', [['light', 'فاتح'], ['dark', 'داكن']], document.documentElement.dataset.theme),
+    choose('حجم الخط', 'size', [[15, 'صغير'], [16, 'متوسط'], [18, 'كبير']], look.size || 16),
+    choose('القفل التلقائي', 'lock', [[5, '5 دقائق'], [10, '10'], [30, '30']], look.lock || 10),
+    h('div', { class: 'hint center' }, 'الإصدار 3'), nav('more'));
+}
+function exportScreen() {
+  view = 'exportMenu'; ed = null;
+  const count = h('div', { class: 'hint' });
+  const draw = () => count.textContent = `سيشمل التصدير ${found().length} سجل` + (query.trim() ? ' (حسب البحث)' : ' (الكل)');
+  draw();
+  show(top_('التصدير', home),
+    h('div', { class: 'card' }, h('label', { class: 'l' }, 'تصدير جزء فقط؟ اكتب كلمة بحث'), h('input', { type: 'text', value: query, placeholder: 'اتركه فارغاً لتصدير الكل', oninput: e => { query = e.target.value; draw(); } }), count),
+    h('div', { class: 'grid two' },
+      h('button', { type: 'button', class: 'tile', onclick: () => doExport('xlsx') }, h('span', { class: 'tc c1' }, icon('columns')), h('b', null, 'ملف Excel')),
+      h('button', { type: 'button', class: 'tile', onclick: () => doExport('html') }, h('span', { class: 'tc c2' }, icon('folder')), h('b', null, 'تقرير HTML'))),
+    nav('more'));
+}
 
 /* ===== محرر القضية ===== */
 const STEPS = ['القضية', 'الأسماء', 'بياناتهم', 'المذكورون', 'الملفات', 'المراجعة'];
-function edit(c) {
+function edit(c, step = 0, who = 0, from = home) {
   view = 'edit';
   const copy = c ? JSON.parse(JSON.stringify(c)) : { id: uid(), no: '', draft: true, shared: {}, accused: [], mentions: [], files: [], next: 1, by: user.name };
-  ed = { c: copy, step: 0, who: 0, dirty: false, added: [], removed: [], isNew: !c, open: null };
-  editor();
+  ed = { c: copy, from, step, who: Math.max(0, who), dirty: false, added: [], removed: [], isNew: !c, open: null };
+  editor(); scrollTo(0, 0);
 }
 const touch = () => ed.dirty = true;
 async function leave() {
-  if (ed.dirty && !confirm('توجد تعديلات غير محفوظة. الخروج دون حفظ؟')) return;
+  if (ed.dirty && !await ask('تعديلات غير محفوظة', 'الخروج دون حفظ؟', 'خروج دون حفظ', 'del', 'البقاء')) return;
   for (const id of ed.added) await del('blobs', id);
-  home();
+  const from = ed.from; ed = null; from();
 }
 function go(step) { ed.step = step; editor(); scrollTo(0, 0); }
 function editor() {
   const c = ed.c, s = ed.step;
   show(top_(c.no ? `القضية \u200E${c.no}` : 'قضية جديدة', leave),
-    h('div', { class: 'chips' }, STEPS.map((t, i) => btn(`${i + 1}. ${t}`, () => go(i), i === s ? 'on' : ''))),
+    h('div', { class: 'steps' }, STEPS.map((t, i) => h('button', { type: 'button', class: i === s ? 'on' : i < s ? 'done' : '', onclick: () => go(i) }, h('i', null, i + 1), h('span', null, t)))),
     [stepCase, stepNames, stepDetails, stepMentions, stepFiles, stepReview][s](),
     h('div', { class: 'bar' },
       s > 0 ? btn('السابق', () => go(s - 1), 's') : null,
@@ -179,10 +224,10 @@ function control(f, data, redraw) {
     const info = x => { out.className = 'hint ' + (x && x.h ? 'ok' : x && x.raw ? 'bad' : ''); out.textContent = x && x.h ? dateText(x) : x && x.raw ? 'تاريخ غير مكتمل أو غير صحيح' : 'مثال: 18/7/1448 أو 27/12/2026'; };
     const inp = text(v ? (v.raw || (v.src === 'g' ? v.g : v.h)) : '', t => { const x = t.trim() ? parseDate(t) || { raw: t } : undefined; set(x); info(x); }, { inputmode: 'text', dir: 'ltr' });
     info(v);
-    card.append(h('div', { class: 'row' }, inp, btn('تصحيح', () => {
+    card.append(h('div', { class: 'row' }, inp, btn('تصحيح', async () => {
       const x = data[f.k]; if (!x || !x.h) return toast('اكتب التاريخ أولاً');
       const other = x.src === 'h' ? 'g' : 'h';
-      const t = prompt(`تصحيح التاريخ ${other === 'g' ? 'الميلادي' : 'الهجري'} (سنة-شهر-يوم)`, x[other]);
+      const t = await askText(`تصحيح التاريخ ${other === 'g' ? 'الميلادي' : 'الهجري'} (سنة-شهر-يوم)`, x[other]);
       if (t && /^\d{4}-\d\d-\d\d$/.test(latin(t.trim()))) { set({ ...x, [other]: latin(t.trim()) }); info(data[f.k]); }
     }, 's x')), out);
   } else if (f.type === 'multi' || f.type === 'list') {
@@ -319,7 +364,7 @@ function similar(data, selfPid) {
     else if (name.length && name.join('').length >= 3 && (name.every(w => n.some(x => x.startsWith(w))) || (name.length > 1 && n[0] === name[0] && n[1] === name[1]))) why = 'اسم مشابه';
     if (!why) continue;
     const g = groups.get(o.pid) || { ...o, why, seen: [] };
-    g.seen.push(`${o.role} في \u200E${o.c.no || 'هذه المسودة'}`); groups.set(o.pid, g);
+    g.seen.push(o.c.orphan ? 'مذكور غير مربوط' : `${o.role} في \u200E${o.c.no || 'مسودة'}`); groups.set(o.pid, g);
   }
   return [...groups.values()].sort((a, b) => (a.why === 'اسم مشابه') - (b.why === 'اسم مشابه')).slice(0, 5);
 }
@@ -366,9 +411,9 @@ function addAccused(focus) {
   ed.c.accused.push({ n: ed.c.next++, pid: uid(), data: {} }); touch(); editor();
   if (focus) { const i = app.querySelectorAll('[data-name]'); i[i.length - 1].focus(); }
 }
-function removeAccused(a) {
+async function removeAccused(a) {
   const n = ed.c.mentions.filter(m => m.by === a.n).length;
-  if (!confirm(`حذف ${a.data.name || 'هذا الاسم'}${n ? ` ومعه ${n} من المذكورين` : ''}؟`)) return;
+  if (!await ask('حذف اسم', `حذف ${a.data.name || 'هذا الاسم'}${n ? ` ومعه ${n} من المذكورين` : ''}؟`, 'حذف', 'del')) return;
   for (const f of cfg.person) { const v = a.data[f.k]; if (v && f.type === 'photo') dropPhoto(v); if (v && f.type === 'images') v.forEach(x => ed.removed.push(x.id)); }
   ed.c.mentions.filter(m => m.by === a.n).forEach(dropMentionMedia);
   ed.c.mentions = ed.c.mentions.filter(m => m.by !== a.n);
@@ -406,7 +451,7 @@ function stepMentions() {
     ed.c.mentions.filter(m => m.by === a.n).map(m => h('div', { class: 'card' }, h('div', { class: 'row' },
       h('span', { class: 'g', onclick: () => mentionDialog(m) }, h('b', null, m.data.name || '(بلا اسم)'), h('div', { class: 'hint' }, clean(m.data.said).slice(0, 90))),
       btn('تعديل', () => mentionDialog(m), 's x'),
-      btn('✕', () => { if (confirm('حذف هذا المذكور؟')) { dropMentionMedia(m); ed.c.mentions = ed.c.mentions.filter(x => x !== m); touch(); editor(); } }, 's x')))),
+      btn('✕', async () => { if (await ask('حذف', 'حذف هذا المذكور؟', 'حذف', 'del')) { dropMentionMedia(m); ed.c.mentions = ed.c.mentions.filter(x => x !== m); touch(); editor(); } }, 's x')))),
     h('div', { class: 'row' }, btn('➕ ذكر شخصاً', () => { const m = { id: uid(), by: a.n, pid: uid(), data: {} }; ed.c.mentions.push(m); touch(); mentionDialog(m); }, 'g')));
 }
 function mentionDialog(m) {
@@ -426,7 +471,7 @@ function stepFiles() {
   const c = ed.c;
   return h('div', null, h('h3', null, 'الملفات المرفقة — أرفق الملف مرة واحدة وحدد من يخصهم'),
     c.files.map(f => h('div', { class: 'card' }, h('div', { class: 'row' }, h('b', { class: 'g', style: 'overflow-wrap:anywhere' }, f.name),
-      btn('فتح', async () => openFile(f), 's x'), btn('✕', () => { if (confirm('حذف الملف؟')) { ed.removed.push(f.id); c.files = c.files.filter(x => x !== f); touch(); editor(); } }, 's x')),
+      btn('فتح', async () => openFile(f), 's x'), btn('✕', async () => { if (await ask('حذف', 'حذف الملف؟', 'حذف', 'del')) { ed.removed.push(f.id); c.files = c.files.filter(x => x !== f); touch(); editor(); } }, 's x')),
       c.accused.map(a => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: f.owners.includes(a.n), onchange: e => { f.owners = e.target.checked ? [...f.owners, a.n] : f.owners.filter(o => o !== a.n); touch(); } }), a.data.name || `اسم ${a.n}`)))),
     h('div', { class: 'row' }, btn('📎 إرفاق ملفات', () => pick('', true, async files => {
       for (const file of files) c.files.push({ id: await storeBlob(file), name: file.name, size: file.size, owners: c.accused.map(a => a.n) });
@@ -485,13 +530,13 @@ async function save(final) {
     cases.unshift(copy);
     ed.removed = []; ed.added = []; ed.dirty = false; ed.isNew = false;
     toast(`تم الحفظ${c.no ? ' — رقم القضية \u200E' + c.no : ' كمسودة (الرقم يتولد بعد إدخال التاريخ)'}`);
-    final ? home() : editor();
+    if (final) { const from = ed.from; ed = null; from(); } else editor();
   } catch (e) {
     toast(e && e.name === 'QuotaExceededError' ? 'مساحة الهاتف ممتلئة — لم يتم الحفظ' : 'لم يتم الحفظ: ' + (e && e.message || e));
   } finally { saving = false; }
 }
 async function removeCase() {
-  if (!confirm('حذف القضية نهائياً مع صورها وملفاتها؟')) return;
+  if (!await ask('حذف القضية', 'حذف نهائي مع صورها وملفاتها.', 'حذف', 'del')) return;
   const stored = cases.find(c => c.id === ed.c.id), ids = [...ed.added];
   for (const c of [stored, ed.c]) {
     c.files.forEach(f => ids.push(f.id));
@@ -501,7 +546,7 @@ async function removeCase() {
   }
   await del('cases', stored.id);
   for (const id of new Set(ids)) await del('blobs', id);
-  cases = cases.filter(c => c.id !== stored.id); home();
+  cases = cases.filter(c => c.id !== stored.id); ed = null; toast('تم حذف القضية', 'del'); home();
 }
 
 /* ===== التصدير على دفعات ===== */
@@ -553,8 +598,8 @@ function partButtons(parts, label, make) {
 async function doExport(kind) {
   const list = found().slice().sort((a, b) => String(a.no).localeCompare(String(b.no)));
   if (!list.length) return toast('لا توجد نتائج للتصدير');
-  const withMedia = confirm('تضمين الصور والملفات؟\n(موافق = نعم، إلغاء = بيانات فقط وأسرع)');
-  const sortDates = kind === 'xlsx' && confirm('هل تريد أعمدة تاريخ إضافية للفرز في Excel؟');
+  const withMedia = await ask('الصور والملفات', 'هل تريد تضمينها في التصدير؟', 'مع الصور', 'info', 'بيانات فقط');
+  const sortDates = kind === 'xlsx' && await ask('أعمدة الفرز', 'إضافة أعمدة تاريخ مستقلة للفرز في Excel؟', 'نعم', 'info', 'لا');
   view = 'export';
   show(top_('التصدير', home), h('div', { class: 'card' }, 'جاري الحساب…'));
   const sizes = withMedia ? await blobSizes() : new Map();
@@ -616,15 +661,15 @@ function restore() {
         const o = JSON.parse(await file.slice(4, 4 + n).text());
         if (o.app !== 'caseArchive' || file.size !== 4 + n + o.blobs.reduce((a, b) => a + b.len, 0)) throw 0;
         read.push({ file, o, start: 4 + n });
-      } catch (_) { return alert(`الملف تالف أو ناقص أو ليس نسخة احتياطية: ${file.name}`); }
+      } catch (_) { return tell('ملف غير صالح', `الملف تالف أو ناقص أو ليس نسخة احتياطية: ${file.name}`, 'bad'); }
     }
     const main = read.filter(r => r.o.cases).sort((a, b) => (b.o.set || 0) - (a.o.set || 0))[0];
-    if (!main) return alert('ينقص الجزء الأول (1of) من النسخة.');
+    if (!main) return tell('أجزاء ناقصة', 'ينقص الجزء الأول (1of) من النسخة.');
     const have = new Set(read.flatMap(r => r.o.blobs.map(b => b.id)));
     const need = main.o.need || [...have];
     const missing = need.filter(id => !have.has(id)).length;
-    if (missing) return alert(`تنقص أجزاء: ${missing} من الصور والملفات غير موجودة. حدد كل الأجزاء، ومعها النسخة الكاملة.`);
-    if (!confirm('سيُستبدل كل ما في الأداة بمحتوى النسخة. متابعة؟')) return;
+    if (missing) return tell('أجزاء ناقصة', `تنقص أجزاء: ${missing} من الصور والملفات غير موجودة. حدد كل الأجزاء، ومعها النسخة الكاملة.`);
+    if (!await ask('استرجاع نسخة', 'سيُستبدل كل ما في الأداة بمحتوى النسخة.', 'استرجاع', 'del')) return;
     toast('جاري الاسترجاع…');
     const wanted = new Set(need), dec = r => ({ ...r, iv: unb64(r.iv), data: unb64(r.data).buffer });
     /* الملفات أولاً، ثم تُستبدل البيانات دفعة واحدة */
@@ -642,7 +687,7 @@ function restore() {
       main.o.cases.forEach(c => t.objectStore('cases').put(dec(c)));
     });
     for (const id of (await blobSizes()).keys()) if (!wanted.has(id)) await del('blobs', id);
-    alert('تم الاسترجاع. ادخل بكلمة سر النسخة.'); ed = null; location.reload();
+    await tell('تم الاسترجاع', 'ادخل بكلمة سر النسخة.', 'ok'); ed = null; location.reload();
   });
 }
 
@@ -657,7 +702,7 @@ function fieldsScreen() {
   const type = h('select', null, Object.entries(TYPES).map(([v, t]) => h('option', { value: v }, t)));
   const extra = h('input', { type: 'text', placeholder: 'للقائمة: الخيارات، وللجدول: أسماء الأعمدة (افصل بفاصلة)' });
   const split = s => s.split(/[,،]/).map(clean).filter(Boolean);
-  show(top_('الحقول', home),
+  show(top_('الأعمدة والحقول', moreScreen),
     h('div', { class: 'chips' }, [['case', 'المشتركة'], ['person', 'الخاصة بالمتهم'], ['mention', 'المذكور']].map(([k, t]) => btn(t, () => { scopeTab = k; fieldsScreen(); }, k === scopeTab ? 'on' : ''))),
     h('div', { class: 'card' }, h('b', null, 'إضافة حقل'), h('div', { class: 'row' }, label), h('div', { class: 'row' }, type), h('div', { class: 'row' }, extra),
       h('div', { class: 'row' }, btn('➕ إضافة', () => {
@@ -670,8 +715,8 @@ function fieldsScreen() {
     list.map((f, i) => h('div', { class: 'card', style: f.off ? 'opacity:.55' : null },
       h('div', { class: 'row' }, h('span', { class: 'g' }, h('b', null, f.label), h('div', { class: 'hint' }, TYPES[f.type] + (f.off ? ' — مخفي (بياناته محفوظة)' : ''))),
         btn('▲', () => move(i, -1), 's x'), btn('▼', () => move(i, 1), 's x'),
-        btn('تسمية', () => { const t = clean(prompt('الاسم الجديد', f.label)); if (t) { f.label = t; commit(); } }, 's x'),
-        f.type === 'select' ? btn('خيارات', () => { const t = prompt('الخيارات (افصل بفاصلة)', (f.options || []).join('، ')); if (t !== null) { f.options = split(t); commit(); } }, 's x') : null,
+        btn('تسمية', async () => { const t = clean(await askText('الاسم الجديد', f.label) || ''); if (t) { f.label = t; commit(); } }, 's x'),
+        f.type === 'select' ? btn('خيارات', async () => { const t = await askText('الخيارات (افصل بفاصلة)', (f.options || []).join('، ')); if (t !== null) { f.options = split(t); commit(); } }, 's x') : null,
         f.fixed ? null : btn(f.off ? 'إظهار' : 'إخفاء', () => { f.off = !f.off; commit(); }, 's x'))))
   );
 }
@@ -680,7 +725,7 @@ function fieldsScreen() {
 const saveUsers = () => put('meta', { id: 'users', list: users });
 function usersScreen() {
   view = 'users';
-  show(top_('المستخدمون', home),
+  show(top_('المستخدمون', moreScreen),
     authCard('مستخدم جديد', [['اسم المستخدم', 'text'], ['كلمة السر (8 أحرف على الأقل)', 'password']], 'إضافة', async ([n, p]) => {
       n = clean(n);
       if (!n || p.length < 8) return 'اسم وكلمة سر من 8 أحرف على الأقل';
@@ -692,13 +737,13 @@ function usersScreen() {
       u === user ? null : h('div', null,
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: u.role === 'admin', onchange: async e => { u.role = e.target.checked ? 'admin' : 'entry'; if (u.role === 'admin') u.canExport = true; await saveUsers(); usersScreen(); } }), 'مدير'),
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: u.canExport, onchange: async e => { u.canExport = e.target.checked; await saveUsers(); } }), 'يسمح له بالتصدير'),
-        h('div', { class: 'row' }, btn('كلمة سر جديدة', async () => { const p = prompt('كلمة السر الجديدة (8 أحرف على الأقل)'); if (!p) return; if (p.length < 8) return toast('قصيرة'); Object.assign(u, await wrapFor(KEY, p)); await saveUsers(); toast('تم'); }, 's'),
-          btn('حذف', async () => { if (confirm('حذف المستخدم ' + u.name + '؟')) { users = users.filter(x => x !== u); await saveUsers(); usersScreen(); } }, 'd')))))
+        h('div', { class: 'row' }, btn('كلمة سر جديدة', async () => { const p = await askText('كلمة سر جديدة', '', '8 أحرف على الأقل'); if (!p) return; if (p.length < 8) return toast('قصيرة'); Object.assign(u, await wrapFor(KEY, p)); await saveUsers(); toast('تم'); }, 's'),
+          btn('حذف', async () => { if (await ask('حذف مستخدم', 'حذف ' + u.name + '؟', 'حذف', 'del')) { users = users.filter(x => x !== u); await saveUsers(); usersScreen(); } }, 'd')))))
   );
 }
 function myPassword() {
   view = 'password';
-  show(top_('تغيير كلمة السر', home), authCard('كلمة السر', [['الحالية', 'password'], ['الجديدة (8 أحرف على الأقل)', 'password']], 'تغيير', async ([a, b]) => {
+  show(top_('تغيير كلمة السر', moreScreen), authCard('كلمة السر', [['الحالية', 'password'], ['الجديدة (8 أحرف على الأقل)', 'password']], 'تغيير', async ([a, b]) => {
     try { await unwrap(user, a); } catch (_) { return 'الحالية غير صحيحة'; }
     if (b.length < 8) return 'الجديدة قصيرة';
     Object.assign(user, await wrapFor(KEY, b)); await saveUsers(); toast('تم التغيير'); home();

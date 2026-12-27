@@ -15,7 +15,6 @@ function h(tag, attrs, ...kids) {
   return e;
 }
 const btn = (text, fn, cls) => h('button', { type: 'button', class: cls, onclick: fn }, text);
-function toast(m) { const t = h('div', { class: 'toast' }, m); document.body.append(t); setTimeout(() => t.remove(), 3000); }
 const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(9)), b => b.toString(16).padStart(2, '0')).join('');
 
 /* تنظيف النصوص */
@@ -66,21 +65,34 @@ function defaultFields() {
     ],
     person: [
       F('name', 'الاسم الرباعي واللقب', 'text', { fixed: true }), F('kunya', 'الكنية'), F('mother', 'اسم الأم'), F('nid', 'الرقم الوطني', 'num'),
-      F('dob', 'تاريخ الميلاد', 'date'), F('pob', 'مكان الميلاد'), F('nat', 'الجنسية'),
+      F('age', 'العمر', 'num'), F('dob', 'تاريخ الميلاد', 'date'), F('pob', 'مكان الميلاد'), F('nat', 'الجنسية'),
       F('social', 'الحالة الاجتماعية', 'select', sel(['أعزب', 'متزوج', 'مطلق', 'أرمل'])), F('edu', 'المؤهل'), F('job', 'المهنة'), F('org', 'جهة العمل'),
-      F('phones', 'الهواتف', 'multi'), F('addr', 'العنوان الأصلي'), F('home', 'السكن الحالي'),
+      F('phones', 'الهواتف', 'multi'), F('addr', 'العنوان الأصلي'), F('home', 'السكن الحالي'), F('village', 'القرية'), F('district', 'المديرية'), F('gov', 'المحافظة'),
       F('charge', 'التهمة'), F('arrest', 'تاريخ القبض', 'date'), F('custody', 'حالة التوقيف', 'select', sel(['موقوف', 'مفرج عنه', 'بضمانة', 'فار'])),
       F('priors', 'السوابق', 'multi'), F('seized', 'المضبوطات', 'multi'),
       F('nums', 'أرقام مهمة من محضر التصفح', 'list', { cols: ['الرقم', 'الاسم'] }),
       F('photo', 'الصورة الشخصية', 'photo'), F('images', 'صور أخرى', 'images')
     ],
     mention: [
-      F('name', 'اسم المذكور', 'text', { fixed: true }), F('kunya', 'الكنية'), F('rel', 'صلته بالمتهم'), F('context', 'سياق ذكره'),
+      F('name', 'اسم المذكور', 'text', { fixed: true }), F('kunya', 'الكنية'), F('age', 'العمر', 'num'), F('class', 'التصنيف'), F('rel', 'صلته بالمتهم'), F('context', 'سياق ذكره'),
       F('said', 'نص ما قيل عنه', 'long'), F('phones', 'الهواتف', 'multi'), F('addr', 'العنوان الأصلي'), F('photo', 'الصورة', 'photo'), F('mnotes', 'ملاحظات', 'long')
     ]
   };
 }
 const TYPES = { text: 'نص قصير', long: 'نص طويل', num: 'رقم', date: 'تاريخ', select: 'قائمة اختيار', multi: 'عدة قيم', list: 'جدول صغير', photo: 'صورة شخصية', images: 'عدة صور' };
+
+/* إضافة الحقول الجديدة لأرشيف أقدم دون المساس بحقوله */
+function addNewFields(fields) {
+  const defs = defaultFields(); let changed = false;
+  for (const [scope, keys] of [['person', ['age', 'village', 'district', 'gov']], ['mention', ['age', 'class']]]) for (const k of keys) {
+    if (fields[scope].some(f => f.k === k)) continue;
+    const list = defs[scope], after = list[list.findIndex(f => f.k === k) - 1];
+    const at = fields[scope].findIndex(f => after && f.k === after.k);
+    fields[scope].splice(at < 0 ? fields[scope].length : at + 1, 0, list.find(f => f.k === k));
+    changed = true;
+  }
+  return changed;
+}
 
 /* القيمة كنص نظيف */
 function textOf(f, v) {
