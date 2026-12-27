@@ -50,7 +50,7 @@ async function loadAll() {
   cases = await Promise.all((await all('cases')).map(r => openJSON(KEY, r)));
   cases.sort((a, b) => b.updated - a.updated);
 }
-const saveConfig = async () => put('meta', { id: 'config', ...await sealJSON(KEY, { fields: cfg, counters }) });
+const saveConfig = async () => (cacheGen++, put('meta', { id: 'config', ...await sealJSON(KEY, { fields: cfg, counters }) }));
 
 /* قفل تلقائي دون ضياع ما على الشاشة */
 let lastTouch = Date.now();
@@ -80,18 +80,29 @@ const top_ = (title, back) => h('div', { class: 'top' }, back ? btn('رجوع', 
 function show(...nodes) { app.replaceChildren(...nodes.flat().filter(Boolean)); }
 
 /* ===== الرئيسية والبحث ===== */
+const searchCache = new WeakMap();
+let cacheGen = 0;
 function caseBlob(c) {
+  const hit = searchCache.get(c);
+  if (hit && hit.gen === cacheGen) return hit.text;
   const t = [c.no || 'مسودة', ...live('case').map(f => textOf(f, c.shared[f.k]))];
   c.accused.forEach(a => live('person').forEach(f => t.push(textOf(f, a.data[f.k]))));
   c.mentions.forEach(m => live('mention').forEach(f => t.push(textOf(f, m.data[f.k]))));
   c.files.forEach(f => t.push(f.name));
-  return norm(t.join(' | '));
+  const text = norm(t.join(' | '));
+  searchCache.set(c, { gen: cacheGen, text });
+  return text;
 }
 function found() { const words = norm(query).split(' ').filter(Boolean); return words.length ? cases.filter(c => { const b = caseBlob(c); return words.every(w => b.includes(w)); }) : cases; }
 function home() {
   if (!history.state) history.pushState({ app: 1 }, '');
   view = 'home'; ed = null;
   const list = h('div');
+  let timer;
+  const last = h('div');
+  get('meta', 'backed').then(b => {
+    if (cases.length && (!b || Date.now() - b.time > 864e5)) last.replaceChildren(h('div', { class: 'card warn' }, b ? `آخر نسخة احتياطية: ${new Date(b.time).toLocaleDateString('en-GB')}` : 'لم تأخذ نسخة احتياطية بعد'));
+  });
   const draw = () => {
     const r = found();
     list.replaceChildren(h('div', { class: 'hint' }, `النتائج: ${r.length} من ${cases.length}`), ...r.slice(0, 200).map(c =>
@@ -103,17 +114,21 @@ function home() {
   };
   show(top_(`أرشيف القضايا — ${user.name}`),
     h('div', { class: 'row' }, btn('➕ قضية جديدة', () => edit(null), 'g')),
-    h('div', { class: 'row' }, h('input', { type: 'text', class: 'g', placeholder: 'بحث: اسم، رقم، هاتف، أي شيء…', value: query, oninput: e => { query = e.target.value; draw(); } })),
+    h('div', { class: 'row' }, h('input', { type: 'text', class: 'g', placeholder: 'بحث: اسم، رقم، هاتف، أي شيء…', value: query, oninput: e => { query = e.target.value; clearTimeout(timer); timer = setTimeout(draw, 250); } })),
     h('div', { class: 'row wrap' },
       user.canExport ? btn('تصدير Excel', () => doExport('xlsx'), 's') : null,
       user.canExport ? btn('تقرير HTML', () => doExport('html'), 's') : null,
       user.role === 'admin' ? btn('الحقول', fieldsScreen, 's') : null,
       user.role === 'admin' ? btn('المستخدمون', usersScreen, 's') : null,
-      user.role === 'admin' ? btn('نسخة احتياطية', backup, 's') : null,
+      user.role === 'admin' ? btn('نسخة احتياطية', backupScreen, 's') : null,
       user.role === 'admin' ? btn('استرجاع', restore, 's') : null,
       btn('كلمة سري', myPassword, 's'), btn('خروج', () => location.reload(), 's')),
-    list);
+    user.role === 'admin' ? last : null, h('div', { class: 'hint' }, 'الإصدار 2'), list);
   draw();
+  /* تجهيز البحث مسبقاً دون تجميد الشاشة */
+  let i = 0;
+  const warm = () => { if (view !== 'home') return; const end = Date.now() + 30; while (i < cases.length && Date.now() < end) caseBlob(cases[i++]); if (i < cases.length) setTimeout(warm, 10); };
+  setTimeout(warm, 100);
 }
 
 /* ===== محرر القضية ===== */
@@ -489,54 +504,144 @@ async function removeCase() {
   cases = cases.filter(c => c.id !== stored.id); home();
 }
 
-/* ===== التصدير ===== */
+/* ===== التصدير على دفعات ===== */
 function download(parts, name, type) {
   const u = URL.createObjectURL(new Blob(parts, { type }));
   h('a', { href: u, download: name }).click();
   setTimeout(() => URL.revokeObjectURL(u), 120000);
 }
 const stamp = () => new Date().toISOString().slice(0, 16).replace(/[T:]/g, '-');
+const PART_BYTES = 100 * 1024 * 1024, PART_CASES = 1000;
+/* أحجام الملفات دون تحميلها كلها في الذاكرة */
+function blobSizes() {
+  const m = new Map();
+  return run('blobs', 'readonly', t => {
+    t.objectStore('blobs').openCursor().onsuccess = e => { const c = e.target.result; if (c) { m.set(c.value.id, c.value.data.byteLength); c.continue(); } };
+  }).then(() => m);
+}
+function caseMedia(c) {
+  const ids = c.files.map(f => f.id);
+  for (const [scope, list] of [['person', c.accused], ['mention', c.mentions]]) for (const x of list) for (const f of cfg[scope]) {
+    const v = x.data[f.k];
+    if (v && f.type === 'photo') ids.push(v.o, v.c);
+    if (v && f.type === 'images') v.forEach(y => ids.push(y.id));
+  }
+  return ids;
+}
+function split(items, sizeOf, maxCount) {
+  const out = []; let cur = [], size = 0;
+  for (const it of items) {
+    const n = sizeOf(it);
+    if (cur.length && (size + n > PART_BYTES || cur.length >= maxCount)) { out.push(cur); cur = []; size = 0; }
+    cur.push(it); size += n;
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
+const mb = n => n < 1048576 ? 'أقل من 1 م.ب' : `${Math.round(n / 1048576)} م.ب`;
+function partButtons(parts, label, make) {
+  return parts.map((p, i) => {
+    const b = btn(`⬇ ${label(p, i)}`, async () => {
+      b.disabled = true; toast('جاري التجهيز…');
+      try { await make(p, i); b.textContent = `✓ ${label(p, i)}`; b.className = 's'; }
+      catch (e) { toast('تعذر: ' + (e.message || e.name || e)); }
+      b.disabled = false;
+    });
+    return h('div', { class: 'row' }, b);
+  });
+}
 async function doExport(kind) {
   const list = found().slice().sort((a, b) => String(a.no).localeCompare(String(b.no)));
   if (!list.length) return toast('لا توجد نتائج للتصدير');
-  const sortDates = kind === 'xlsx' && confirm('هل تريد أعمدة تاريخ إضافية للفرز في Excel؟\n(موافق = نعم، إلغاء = لا)');
-  if (!confirm(`سيتم تصدير ${list.length} قضية. الملف المصدّر غير مشفر، احفظه بحرص. متابعة؟`)) return;
-  toast('جاري التصدير…');
-  try {
-    const x = await buildExport({ cases: list, allCases: cases, fields: cfg, readBlob });
-    const out = [...x.media.values()].map(m => ({ name: m.path, data: m.data }));
-    if (kind === 'xlsx') out.unshift({ name: 'archive.xlsx', data: xlsx(sheetsFrom(x, sortDates)) });
-    else out.unshift({ name: 'report.html', data: htmlReport(x, query ? `نتائج البحث: ${query}` : 'أرشيف القضايا') });
-    download(zip(out), `${kind === 'xlsx' ? 'excel' : 'report'}-${stamp()}.zip`, 'application/zip');
-    toast('تم. فك ضغط الملف ثم افتحه.');
-  } catch (e) { toast('تعذر التصدير: ' + (e.message || e)); }
+  const withMedia = confirm('تضمين الصور والملفات؟\n(موافق = نعم، إلغاء = بيانات فقط وأسرع)');
+  const sortDates = kind === 'xlsx' && confirm('هل تريد أعمدة تاريخ إضافية للفرز في Excel؟');
+  view = 'export';
+  show(top_('التصدير', home), h('div', { class: 'card' }, 'جاري الحساب…'));
+  const sizes = withMedia ? await blobSizes() : new Map();
+  const parts = split(list, c => caseMedia(c).reduce((a, id) => a + (sizes.get(id) || 0), 0), withMedia ? PART_CASES : 5000);
+  const time = stamp();
+  show(top_('التصدير', home),
+    h('div', { class: 'card warn' }, `${list.length} قضية في ${parts.length} جزء. الملفات المصدّرة غير مشفرة. اضغط كل جزء، وانتظر اكتمال تنزيله قبل التالي.`),
+    partButtons(parts, (p, i) => `الجزء ${i + 1} — ${p.length} قضية`, async (p, i) => {
+      const x = await buildExport({ cases: p, allCases: cases, fields: cfg, readBlob: withMedia ? readBlob : async () => null });
+      const out = [...x.media.values()].map(m => ({ name: m.path, data: m.data }));
+      if (kind === 'xlsx') out.unshift({ name: 'archive.xlsx', data: xlsx(sheetsFrom(x, sortDates)) });
+      else out.unshift({ name: 'report.html', data: htmlReport(x, query ? `نتائج البحث: ${query}` : 'أرشيف القضايا') });
+      const name = `${kind === 'xlsx' ? 'excel' : 'report'}-${time}-${i + 1}of${parts.length}`;
+      if (!withMedia && kind === 'xlsx') download([out[0].data], name + '.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      else download(zip(out), name + '.zip', 'application/zip');
+    }));
 }
 
-/* النسخة الاحتياطية: تبقى مشفرة */
-async function backup() {
-  toast('جاري تجهيز النسخة…');
-  const enc = r => ({ ...r, iv: b64(r.iv), data: b64(r.data) });
-  const blobs = await all('blobs'), config = await get('meta', 'config');
-  const head = te.encode(JSON.stringify({ app: 'caseArchive', v: 1, users, config: enc(config), cases: (await all('cases')).map(enc), blobs: blobs.map(b => ({ id: b.id, type: b.type, iv: b64(b.iv), len: b.data.byteLength })) }));
-  const len = new Uint8Array(4); new DataView(len.buffer).setUint32(0, head.length);
-  download([len, head, ...blobs.map(b => b.data)], `backup-${stamp()}.bak`, 'application/octet-stream');
+/* ===== النسخ الاحتياطي (يبقى مشفراً) ===== */
+async function backupScreen() {
+  view = 'backup';
+  const backed = await get('meta', 'backed');
+  show(top_('النسخ الاحتياطي', home),
+    h('div', { class: 'card' }, backed ? `آخر نسخة: ${new Date(backed.time).toLocaleString('en-GB')}` : 'لا توجد نسخة سابقة',
+      h('div', { class: 'row' }, btn('نسخة كاملة', () => planBackup(false), 'g')),
+      backed ? h('div', { class: 'row' }, btn('الجديد فقط', () => planBackup(true), 's g')) : null,
+      h('div', { class: 'hint' }, '«الجديد فقط» يحتوي كل البيانات، ومعها الصور والملفات المضافة بعد آخر نسخة. عند الاسترجاع تحتاجه مع النسخة الكاملة وكل ما بعدها، فلا تحذف القديم.')));
+}
+async function planBackup(onlyNew) {
+  show(top_('النسخ الاحتياطي', backupScreen), h('div', { class: 'card' }, 'جاري الحساب…'));
+  const sizes = await blobSizes(), before = new Set(onlyNew ? ((await get('meta', 'backed')) || {}).ids : []);
+  const ids = [...sizes.keys()].filter(id => !before.has(id));
+  const parts = split(ids, id => sizes.get(id), 5000);
+  if (!parts.length) parts.push([]);
+  const set = Date.now(), name = stamp(), done = new Set();
+  const size = p => p.reduce((a, id) => a + sizes.get(id), 0);
+  show(top_('النسخ الاحتياطي', backupScreen),
+    h('div', { class: 'card warn' }, `${parts.length} جزء. نزّلها كلها، وانتظر اكتمال كل جزء، ثم تأكد من وجودها وانقلها خارج الهاتف.`),
+    partButtons(parts, (p, i) => `الجزء ${i + 1} — ${mb(size(p))}`, async (p, i) => {
+      const enc = r => ({ ...r, iv: b64(r.iv), data: b64(r.data) });
+      const blobs = [];
+      for (const id of p) blobs.push(await get('blobs', id));
+      const o = { app: 'caseArchive', v: 2, set, part: i, blobs: blobs.map(b => ({ id: b.id, type: b.type, iv: b64(b.iv), len: b.data.byteLength })) };
+      if (i === 0) Object.assign(o, { users, config: enc(await get('meta', 'config')), cases: (await all('cases')).map(enc), need: [...sizes.keys()] });
+      const head = te.encode(JSON.stringify(o)), len = new Uint8Array(4);
+      new DataView(len.buffer).setUint32(0, head.length);
+      download([len, head, ...blobs.map(b => b.data)], `backup-${name}-${onlyNew ? 'new' : 'full'}-${i + 1}of${parts.length}.bak`, 'application/octet-stream');
+      done.add(i);
+      if (done.size === parts.length) { await put('meta', { id: 'backed', time: set, ids: [...sizes.keys()] }); toast('تم تنزيل كل الأجزاء'); }
+    }));
 }
 function restore() {
-  pick('', false, async ([file]) => {
-    const n = new DataView(await file.slice(0, 4).arrayBuffer()).getUint32(0);
-    let o;
-    try { o = JSON.parse(await file.slice(4, 4 + n).text()); if (o.app !== 'caseArchive') throw 0; } catch (_) { return toast('هذا ليس ملف نسخة احتياطية'); }
-    if (file.size !== 4 + n + o.blobs.reduce((a, b) => a + b.len, 0)) return toast('ملف النسخة ناقص أو تالف');
+  toast('حدد كل ملفات النسخة معاً');
+  pick('', true, async files => {
+    const read = [];
+    for (const file of files) {
+      try {
+        const n = new DataView(await file.slice(0, 4).arrayBuffer()).getUint32(0);
+        const o = JSON.parse(await file.slice(4, 4 + n).text());
+        if (o.app !== 'caseArchive' || file.size !== 4 + n + o.blobs.reduce((a, b) => a + b.len, 0)) throw 0;
+        read.push({ file, o, start: 4 + n });
+      } catch (_) { return alert(`الملف تالف أو ناقص أو ليس نسخة احتياطية: ${file.name}`); }
+    }
+    const main = read.filter(r => r.o.cases).sort((a, b) => (b.o.set || 0) - (a.o.set || 0))[0];
+    if (!main) return alert('ينقص الجزء الأول (1of) من النسخة.');
+    const have = new Set(read.flatMap(r => r.o.blobs.map(b => b.id)));
+    const need = main.o.need || [...have];
+    const missing = need.filter(id => !have.has(id)).length;
+    if (missing) return alert(`تنقص أجزاء: ${missing} من الصور والملفات غير موجودة. حدد كل الأجزاء، ومعها النسخة الكاملة.`);
     if (!confirm('سيُستبدل كل ما في الأداة بمحتوى النسخة. متابعة؟')) return;
-    const dec = r => ({ ...r, iv: unb64(r.iv), data: unb64(r.data).buffer });
-    let p = 4 + n; const blobs = [];
-    for (const b of o.blobs) { blobs.push({ id: b.id, type: b.type, iv: unb64(b.iv), data: await file.slice(p, p + b.len).arrayBuffer() }); p += b.len; }
-    await run(STORES, 'readwrite', t => {
-      STORES.forEach(s => t.objectStore(s).clear());
-      t.objectStore('meta').put({ id: 'users', list: o.users }); t.objectStore('meta').put(dec(o.config));
-      o.cases.forEach(c => t.objectStore('cases').put(dec(c)));
-      blobs.forEach(b => t.objectStore('blobs').put(b));
+    toast('جاري الاسترجاع…');
+    const wanted = new Set(need), dec = r => ({ ...r, iv: unb64(r.iv), data: unb64(r.data).buffer });
+    /* الملفات أولاً، ثم تُستبدل البيانات دفعة واحدة */
+    for (const r of read) {
+      let p = r.start;
+      for (const b of r.o.blobs) {
+        if (wanted.has(b.id)) await put('blobs', { id: b.id, type: b.type, iv: unb64(b.iv), data: await r.file.slice(p, p + b.len).arrayBuffer() });
+        p += b.len;
+      }
+    }
+    await run(['meta', 'cases'], 'readwrite', t => {
+      t.objectStore('meta').clear(); t.objectStore('cases').clear();
+      t.objectStore('meta').put({ id: 'users', list: main.o.users }); t.objectStore('meta').put(dec(main.o.config));
+      t.objectStore('meta').put({ id: 'backed', time: main.o.set || Date.now(), ids: need });
+      main.o.cases.forEach(c => t.objectStore('cases').put(dec(c)));
     });
+    for (const id of (await blobSizes()).keys()) if (!wanted.has(id)) await del('blobs', id);
     alert('تم الاسترجاع. ادخل بكلمة سر النسخة.'); ed = null; location.reload();
   });
 }
