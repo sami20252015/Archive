@@ -68,11 +68,15 @@ function defaultFields() {
       F('social', 'الحالة الاجتماعية', 'select', sel(['أعزب', 'متزوج', 'مطلق', 'أرمل'])), F('edu', 'المؤهل'), F('job', 'المهنة'), F('org', 'جهة العمل'),
       F('phones', 'الهواتف', 'multi'), F('addr', 'العنوان الأصلي'), F('home', 'السكن الحالي'), F('village', 'القرية'), F('district', 'المديرية'), F('gov', 'المحافظة'),
       F('charge', 'التهمة'), F('role', 'صفته في القضية', 'select', sel(['مشترك', 'مرتبط'])),
-      F('status', 'وضع المتهم', 'select', sel(['رهن الإجراءات', 'محال', 'مفرج', 'مفرج بالضمان', 'عائد من جهة الإحالة', 'فار'])),
+      F('status', 'وضع المتهم', 'select', sel(['رهن الإجراءات', 'محال', 'مفرج بالضمان', 'عائد من جهة الإحالة', 'فار'])),
       F('adate', 'تاريخ الضبط', 'date'), F('arrive', 'تاريخ الإيصال', 'date'), F('aorg', 'جهة الضبط'), F('aplace', 'مكان الضبط'),
       F('ref', 'جهة الإحالة'), F('rdate', 'تاريخ الإحالة', 'date'), F('rno', 'رقم مذكرة الإحالة'), F('dur1', 'مدة رهن الإجراءات', 'calc'),
       F('backdate', 'تاريخ العودة من جهة الإحالة', 'date'), F('dur2', 'المدة في جهة الإحالة', 'calc'),
       F('reldate', 'تاريخ الإفراج', 'date'), F('dur3', 'المدة بعد العودة', 'calc'),
+      F('stage', 'مرحلة الإفراج', 'select', sel(['من رهن الإجراءات', 'من جهة الإحالة', 'بعد العودة من الإحالة', 'غير محدد'])),
+      F('rorder', 'رقم أمر الإفراج'), F('rby', 'الجهة الآمرة بالإفراج'),
+      F('guarantors', 'الضامنون', 'list', { cols: ['الاسم', 'الهاتف', 'الرقم الوطني', 'العنوان'] }),
+      F('bailimg', 'صور الضمانة', 'images'), F('relnotes', 'ملاحظات الإفراج', 'long'), F('hist', 'سجل الحركة', 'calc'),
       F('priors', 'السوابق', 'multi'), F('seized', 'المضبوطات', 'multi'),
       F('nums', 'أرقام مهمة من محضر التصفح', 'list', { cols: ['الرقم', 'الاسم'] }),
       F('photo', 'الصورة الشخصية', 'photo'), F('images', 'صور أخرى', 'images')
@@ -88,13 +92,19 @@ const TYPES = { text: 'نص قصير', long: 'نص طويل', num: 'رقم', dat
 /* إضافة الحقول الجديدة لأرشيف أقدم دون المساس بحقوله */
 function addNewFields(fields) {
   const defs = defaultFields(); let changed = false;
-  for (const [scope, keys] of [['person', ['age', 'village', 'district', 'gov']], ['mention', ['age', 'class']]]) for (const k of keys) {
+  const groups = [];
+  /* تُضاف كل مجموعة مرة واحدة، حتى لا يعود حقل حذفه المستخدم */
+  if (!fields.registers) groups.push(['person', ['age', 'village', 'district', 'gov']], ['mention', ['age', 'class']]);
+  if (!fields.relAdded) { groups.push(['person', ['stage', 'rorder', 'rby', 'guarantors', 'bailimg', 'relnotes', 'hist']]); fields.relAdded = true; changed = true; }
+  for (const [scope, keys] of groups) for (const k of keys) {
     if (fields[scope].some(f => f.k === k)) continue;
     const list = defs[scope], after = list[list.findIndex(f => f.k === k) - 1];
     const at = fields[scope].findIndex(f => after && f.k === after.k);
     fields[scope].splice(at < 0 ? fields[scope].length : at + 1, 0, list.find(f => f.k === k));
     changed = true;
   }
+  const st = fields.person.find(f => f.k === 'status');
+  if (st && st.options && st.options.includes('مفرج')) { st.options = st.options.filter(o => o !== 'مفرج'); if (!st.options.includes('مفرج بالضمان')) st.options.push('مفرج بالضمان'); changed = true; }
   return changed;
 }
 

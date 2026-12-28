@@ -138,7 +138,12 @@ function home() {
   });
   dash.append(
     h('div', { class: 'stats three' }, stat(all_.length, 'الأساسيون', 'c1', () => openStatus()), stat(by(['رهن الإجراءات']), 'رهن الإجراءات', 'c5', () => openStatus(['رهن الإجراءات'])), stat(by(['محال']), 'المحالون', 'c2', () => openStatus(['محال'])),
-      stat(by(['مفرج', 'مفرج بالضمان']), 'المفرج عنهم', 'c6', () => openStatus(['مفرج', 'مفرج بالضمان'])), stat(by(['عائد من جهة الإحالة']), 'العائدون', 'c3', () => openStatus(['عائد من جهة الإحالة'])), stat(by(['فار']), 'الفارون', 'c4', () => openStatus(['فار']))),
+      stat(by(['مفرج بالضمان']), 'المفرج عنهم', 'c6', () => openStatus(['مفرج بالضمان'])), stat(by(['عائد من جهة الإحالة']), 'العائدون', 'c3', () => openStatus(['عائد من جهة الإحالة'])), stat(by(['فار']), 'الفارون', 'c4', () => openStatus(['فار']))),
+    by(['مفرج بالضمان']) ? h('div', { class: 'card' }, h('b', null, 'المفرج عنهم حسب المرحلة'), ['من رهن الإجراءات', 'من جهة الإحالة', 'بعد العودة من الإحالة', 'غير محدد'].map(st => {
+      const n = all_.filter(x => { const d = x.data; return d.status === 'مفرج بالضمان' && d.stage === st; }).length;
+      return n ? h('div', { class: 'row', onclick: () => { openStatus(['مفرج بالضمان']); filters.people['p:stage'] = { values: [st] }; peopleScreen(false); } }, h('span', { class: 'g' }, st), h('span', { class: 'pill' }, n)) : null;
+    })) : '',
+    guarantorGroups().length ? h('button', { type: 'button', class: 'banner', onclick: guarantorScreen }, icon('alert'), h('span', null, `ضامنون متكررون: ${guarantorGroups().length}`), h('b', null, 'عرضهم')) : '',
     by(['']) ? h('button', { type: 'button', class: 'banner', onclick: () => openStatus(['(فارغ)']) }, icon('info'), h('span', null, `بلا وضع: ${by([''])} اسم`), h('b', null, 'عرضهم')) : '',
     last,
     h('div', { class: 'grid' },
@@ -176,7 +181,7 @@ function moreScreen() {
     choose('المظهر', 'theme', [['light', 'فاتح'], ['dark', 'داكن']], document.documentElement.dataset.theme),
     choose('حجم الخط', 'size', [[15, 'صغير'], [16, 'متوسط'], [18, 'كبير']], look.size || 16),
     choose('القفل التلقائي', 'lock', [[5, '5 دقائق'], [10, '10'], [30, '30']], look.lock || 10),
-    h('div', { class: 'hint center' }, 'الإصدار 6'), nav('more'));
+    h('div', { class: 'hint center' }, 'الإصدار 7'), nav('more'));
 }
 function exportScreen() {
   view = 'exportMenu'; ed = null;
@@ -458,7 +463,8 @@ function stepDetails() {
   ed.who = Math.min(ed.who, ed.c.accused.length - 1);
   const a = ed.c.accused[ed.who], s = suggestions(a, 'person', editor);
   const fieldsBox = h('div', null, form('person', a.data, editor));
-  const sync = () => syncPerson(fieldsBox, a.data);
+  const notes = h('div');
+  const sync = () => { syncPerson(fieldsBox, a.data); notes.replaceChildren(...releaseNotes(a).map(t => h('div', { class: 'sug ref' }, '⚠ ' + t))); };
   const changed = e => {
     const card = e.target.closest('[data-k]'); if (!card) return;
     if (card.dataset.k === 'arrive') a.data._arrive = a.data.arrive ? 'manual' : '';
@@ -466,7 +472,9 @@ function stepDetails() {
   };
   sync();
   fieldsBox.addEventListener('input', changed); fieldsBox.addEventListener('change', changed);
-  return h('div', { oninput: e => { if (e.target.closest('[data-k=name],[data-k=nid],[data-k=phones]')) s.draw(); } }, whoChips(), s.box, fieldsBox,
+  return h('div', { oninput: e => { if (e.target.closest('[data-k=name],[data-k=nid],[data-k=phones]')) s.draw(); } }, whoChips(), s.box, fieldsBox, notes,
+    released(a.data.status) || (a.data.status === 'فار' && hasRelease(a.data)) ? h('div', { class: 'row', style: 'margin-bottom:8px' }, btn('🔁 أُعيد ضبطه', () => rearrest(a), 's g')) : null,
+    (a.data._history || []).length ? h('div', { class: 'row', style: 'margin-bottom:8px' }, btn('↩ تراجع عن آخر إعادة ضبط', () => undoRearrest(a), 's g')) : null,
     ed.c.accused.length > 1 ? h('div', { class: 'row', style: 'margin-bottom:8px' }, btn('⧉ تطبيق الضبط والإحالة على البقية', () => applyToOthers(a), 's g')) : null,
     ed.who < ed.c.accused.length - 1 ? btn('المتهم التالي ⬅', () => { ed.who++; editor(); scrollTo(0, 0); }) : null);
 }
@@ -513,7 +521,7 @@ async function openFile(f) {
 function stepReview() {
   const c = ed.c, items = [];
   const miss = (title, scope, data, to) => {
-    const m = live(scope).filter(f => f.type !== 'calc' && !(data.status === 'فار' && FUGITIVE_HIDE.includes(f.k)) && !textOf(f, data[f.k]) && !(data[f.k] && (f.type === 'photo' || f.type === 'images')));
+    const m = live(scope).filter(f => f.type !== 'calc' && !(FUGITIVE_HIDE.includes(f.k) && (RELEASE_KEYS.includes(f.k) ? !hasRelease(data) : neverHeld(data))) && !textOf(f, data[f.k]) && !(data[f.k] && (f.type === 'photo' || f.type === 'images')));
     if (m.length) items.push(h('div', { class: 'card', onclick: () => { to(); setTimeout(() => { const el = app.querySelector(`[data-k="${m[0].k}"]`); if (el) el.scrollIntoView({ block: 'center' }); }, 50); } },
       h('b', null, title), h('div', { class: 'hint' }, 'فارغ: ' + m.map(f => f.label).join('، '))));
   };

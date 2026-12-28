@@ -22,6 +22,7 @@ function fieldChoices(kind) {
     { id: 'x:count', label: 'عدد المذكورين' }];
 }
 const BUILTIN = () => [
+  { name: 'كشف المفرج عنهم', shape: 'table', who: 'people', fields: ['p:photo', 'p:name', 'p:charge', 'p:stage', 'p:reldate', 'p:guarantors', 'p:phones'], mfields: ['m:photo', 'm:name', 'x:by'] },
   { name: 'كشف هواتف', shape: 'table', who: 'people', fields: ['p:photo', 'p:name', 'p:phones', 'p:village', 'p:district'], mfields: ['m:photo', 'm:name', 'm:phones', 'x:by'] },
   { name: 'ملف كامل', shape: 'card', who: 'both', fields: fieldChoices('person').map(c => c.id), mfields: fieldChoices('mention').map(c => c.id) }
 ];
