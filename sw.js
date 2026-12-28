@@ -1,6 +1,6 @@
-const V='archive-v4';
+const V='archive-v5';
 const FONT_CSS='https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap';
-const A=['./','index.html','core.js','ui.js','data.js','export.js','reports.js','app.js','manifest.webmanifest','icon-192.png','icon-512.png'];
+const A=['./','index.html','core.js','ui.js','data.js','export.js','reports.js','status.js','manage.js','app.js','manifest.webmanifest','icon-192.png','icon-512.png'];
 const isFont=u=>/^https:\/\/fonts\.(googleapis|gstatic)\.com\//.test(u);
 /* الخط يُحمّل مرة واحدة ويُحفظ ليعمل دون إنترنت؛ تعذره لا يوقف التثبيت */
 async function saveFont(){try{const c=await caches.open('fonts');const r=await fetch(FONT_CSS);if(!r.ok)return;const css=await r.clone().text();await c.put(FONT_CSS,r);

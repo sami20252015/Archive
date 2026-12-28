@@ -90,6 +90,13 @@ canvas.crop{touch-action:none;width:240px;height:360px;display:block;margin:0 au
 .check{display:flex;gap:10px;align-items:center;padding:8px 4px}label.card.check{padding:13px}
 .pickrow{margin-top:2px}summary{font-weight:700;cursor:pointer;padding:4px}canvas.sheet{width:100%;height:auto;border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);background:#fff}
 .bar button{padding-inline:8px}
+.stats.three{grid-template-columns:repeat(3,1fr)}
+.calc{font-size:1.15rem;font-weight:700;color:var(--brand);background:var(--soft);border-radius:12px;padding:11px 14px}
+button.del{flex:none;background:none;color:var(--bad);padding:8px}
+.wrap button.chip{background:var(--goldbg);color:var(--gold);border:1px solid var(--gold)}
+.bar.many{flex-wrap:wrap}.bar.many button{flex:1 0 22%;padding:9px 4px;font-size:.8rem}
+#app:has(.bar.many){padding-bottom:190px}
+.vals{max-height:42vh;overflow:auto;margin-top:6px}
 </style>
 </head>
 <body>
@@ -99,6 +106,8 @@ canvas.crop{touch-action:none;width:240px;height:360px;display:block;margin:0 au
 <script src="data.js"></script>
 <script src="export.js"></script>
 <script src="reports.js"></script>
+<script src="status.js"></script>
+<script src="manage.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

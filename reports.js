@@ -313,7 +313,7 @@ function reportScreen(items, back = home) {
     if (!items.people.length && !items.mentions.length) return toast('لا توجد سجلات للتقرير', 'warn');
     const who = !items.people.length ? 'mentions' : 'people';
     rep = { items, back, title: who === 'mentions' ? 'كشف المذكورين' : 'كشف بيانات', shape: 'table', who, orientation: 'auto', images: true,
-      fields: ['p:photo', 'p:name', 'p:age', 'p:phones', 'p:village', 'p:district', 'c:aorg', 'c:aplace'],
+      fields: ['p:photo', 'p:name', 'p:age', 'p:phones', 'p:village', 'p:district', 'p:aorg', 'p:aplace'],
       mfields: ['m:photo', 'm:name', 'm:age', 'm:phones', 'm:class', 'x:by'] };
   }
   view = 'report'; ed = null;

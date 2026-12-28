@@ -31,7 +31,7 @@ function setupScreen() {
     if (p !== p2) return 'كلمتا السر غير متطابقتين';
     KEY = await newMasterKey();
     user = { name: n, role: 'admin', canExport: true, ...await wrapFor(KEY, p) };
-    users = [user]; cfg = defaultFields(); counters = {};
+    users = [user]; cfg = defaultFields(); cfg.schema = 5; counters = {};
     await put('meta', { id: 'users', list: users });
     await saveConfig(); cases = []; home();
   }, h('div', { class: 'hint' }, 'تنبيه: إن نسيت كلمة السر ولا يوجد مدير آخر فلا يمكن استرجاع البيانات.', h('div', { class: 'row' }, btn('استرجاع من نسخة احتياطية', restore, 's')))));
@@ -50,6 +50,8 @@ async function loadAll() {
   if (addNewFields(cfg)) await saveConfig();
   cases = await Promise.all((await all('cases')).map(r => openJSON(KEY, r)));
   cases.sort((a, b) => b.updated - a.updated || (a.order || 0) - (b.order || 0));
+  await migrate();
+  computeAll(true);
 }
 const saveConfig = async () => (cacheGen++, put('meta', { id: 'config', ...await sealJSON(KEY, { fields: cfg, counters }) }));
 
@@ -108,8 +110,9 @@ const caseCard = c => h('div', { class: 'card item', onclick: () => c.orphan ? o
   h('span', { class: 'pill ' + (c.draft ? 'gold' : '') }, c.no ? '\u200E' + c.no : 'مسودة'));
 function home() {
   if (!history.state) history.pushState({ app: 1 }, '');
-  view = 'home'; ed = null;
-  const real = realCases(), people = real.reduce((n, c) => n + c.accused.length, 0), ment = cases.reduce((n, c) => n + c.mentions.length, 0), free = orphans().length;
+  view = 'home'; ed = null; computeAll();
+  const real = realCases(), all_ = real.flatMap(c => c.accused), by = list_ => all_.filter(a => list_.includes(a.data.status || '')).length;
+  const openStatus = values => { query = ''; filters.people = values ? { 'p:status': { values } } : {}; listState.filter = 'all'; peopleScreen(false); };
   const list = h('div'), dash = h('div');
   const draw = () => {
     dash.hidden = !!query.trim();
@@ -127,7 +130,9 @@ function home() {
     if (cases.length && user.role === 'admin' && (!b || Date.now() - b.time > 864e5)) last.replaceChildren(h('button', { type: 'button', class: 'banner', onclick: backupScreen }, icon('alert'), h('span', null, b ? `آخر نسخة احتياطية: ${new Date(b.time).toLocaleDateString('en-GB')}` : 'لم تأخذ نسخة احتياطية بعد'), h('b', null, 'انسخ الآن')));
   });
   dash.append(
-    h('div', { class: 'stats' }, stat(real.length, 'القضايا', 'c1', () => peopleScreen(false)), stat(people, 'الأساسيون', 'c2', () => peopleScreen(false)), stat(ment, 'المذكورون', 'c3', () => mentionsScreen('linked')), stat(free, 'غير مربوطين', 'c4', () => mentionsScreen('free'))),
+    h('div', { class: 'stats three' }, stat(all_.length, 'الأساسيون', 'c1', () => openStatus()), stat(by(['رهن الإجراءات']), 'رهن الإجراءات', 'c5', () => openStatus(['رهن الإجراءات'])), stat(by(['محال']), 'المحالون', 'c2', () => openStatus(['محال'])),
+      stat(by(['مفرج', 'مفرج بالضمان']), 'المفرج عنهم', 'c6', () => openStatus(['مفرج', 'مفرج بالضمان'])), stat(by(['عائد من جهة الإحالة']), 'العائدون', 'c3', () => openStatus(['عائد من جهة الإحالة'])), stat(by(['فار']), 'الفارون', 'c4', () => openStatus(['فار']))),
+    by(['']) ? h('button', { type: 'button', class: 'banner', onclick: () => openStatus(['(فارغ)']) }, icon('info'), h('span', null, `بلا وضع: ${by([''])} اسم`), h('b', null, 'عرضهم')) : '',
     last,
     h('div', { class: 'grid' },
       tile('قضية جديدة', 'plus', 'c1', () => edit(null)), tile('الأساسيين', 'user', 'c2', () => peopleScreen(false)), tile('المذكورين', 'users', 'c3', () => mentionsScreen('linked')),
@@ -154,6 +159,7 @@ function moreScreen() {
     admin ? row('الأعمدة والحقول', 'إضافة وتسمية وترتيب', 'columns', 'c2', fieldsScreen) : null,
     admin ? row('النسخ الاحتياطي', 'احفظ أرشيفك خارج الهاتف', 'shield', 'c1', backupScreen) : null,
     admin ? row('استرجاع نسخة', 'يستبدل البيانات الحالية', 'back', 'c3', restore) : null,
+    admin ? row('تهيئة وحذف كل البيانات', 'حذف نهائي بكلمة السر', 'trash', 'c4', resetScreen) : null,
     h('h3', null, 'الحساب'),
     admin ? row('المستخدمون', 'إضافة وصلاحيات', 'users', 'c5', usersScreen) : null,
     row('كلمة سري', 'تغيير كلمة السر', 'lock', 'c2', myPassword),
@@ -162,7 +168,7 @@ function moreScreen() {
     choose('المظهر', 'theme', [['light', 'فاتح'], ['dark', 'داكن']], document.documentElement.dataset.theme),
     choose('حجم الخط', 'size', [[15, 'صغير'], [16, 'متوسط'], [18, 'كبير']], look.size || 16),
     choose('القفل التلقائي', 'lock', [[5, '5 دقائق'], [10, '10'], [30, '30']], look.lock || 10),
-    h('div', { class: 'hint center' }, 'الإصدار 4'), nav('more'));
+    h('div', { class: 'hint center' }, 'الإصدار 5'), nav('more'));
 }
 function exportScreen() {
   view = 'exportMenu'; ed = null;
@@ -214,6 +220,7 @@ const form = (scope, data, redraw, skip = []) => live(scope).filter(f => !skip.i
 
 function control(f, data, redraw) {
   const card = h('div', { class: 'card', 'data-k': f.k }, h('label', { class: 'l' }, f.label));
+  if (f.type === 'calc') { card.append(h('div', { class: 'calc' }, data[f.k] || '—')); return card; }
   const set = v => { data[f.k] = v; touch(); };
   const text = (value, on, extra = {}) => h('input', { type: 'text', class: 'g', enterkeyhint: 'next', value: value || '', oninput: e => on(e.target.value), ...extra });
   if (f.type === 'long') card.append(h('textarea', { value: data[f.k] || '', oninput: e => set(e.target.value) }));
@@ -353,7 +360,7 @@ function occurrences() {
   return out;
 }
 function similar(data, selfPid) {
-  const name = norm(data.name).split(' ').filter(Boolean), nid = latin(clean(data.nid)), phones = (data.phones || []).map(p => latin(clean(p))).filter(p => p.length > 6);
+  const name = norm(data.name).split(' ').filter(Boolean), nid = latin(clean(data.nid)), phones = asList(data.phones).map(p => latin(clean(p))).filter(p => p.length > 6);
   if (name.join('').length < 3 && !nid && !phones.length) return [];
   const groups = new Map();
   for (const o of occurrences()) {
@@ -361,7 +368,7 @@ function similar(data, selfPid) {
     const n = norm(o.data.name).split(' ');
     let why = '';
     if (nid && latin(clean(o.data.nid)) === nid) why = 'نفس الرقم الوطني';
-    else if (phones.some(p => (o.data.phones || []).map(q => latin(clean(q))).includes(p))) why = 'نفس الهاتف';
+    else if (phones.some(p => asList(o.data.phones).map(q => latin(clean(q))).includes(p))) why = 'نفس الهاتف';
     else if (name.length && name.join('').length >= 3 && (name.every(w => n.some(x => x.startsWith(w))) || (name.length > 1 && n[0] === name[0] && n[1] === name[1]))) why = 'اسم مشابه';
     if (!why) continue;
     const g = groups.get(o.pid) || { ...o, why, seen: [] };
@@ -376,7 +383,7 @@ function suggestions(entry, scope, redraw) {
     const s = similar(entry.data, entry.pid);
     box.replaceChildren(...(s.length ? [h('div', { class: 'sug' }, h('b', null, 'قد يكون مسجلاً سابقاً:'), s.map(o => h('div', null,
       o.data.photo ? thumb(o.data.photo.c) : null,
-      h('span', null, h('b', null, o.data.name), ` — ${o.why}`, h('br'), [o.data.mother && `الأم: ${o.data.mother}`, o.data.dob && dateText(o.data.dob), (o.data.phones || []).join('، '), o.seen.join('، ')].filter(Boolean).join(' • ')),
+      h('span', null, h('b', null, o.data.name), ` — ${o.why}`, h('br'), [o.data.mother && `الأم: ${o.data.mother}`, o.data.dob && dateText(o.data.dob), asList(o.data.phones).join('، '), o.seen.join('، ')].filter(Boolean).join(' • ')),
       btn('هو نفسه', () => adopt(entry, o, scope).then(redraw), 'x'))))] : []));
   };
   draw();
@@ -387,7 +394,7 @@ async function adopt(entry, o, scope) {
   for (const f of live(scope)) {
     const v = o.data[f.k];
     if (v === undefined || (scope === 'mention' && ['rel', 'context', 'said', 'mnotes'].includes(f.k))) continue;
-    if (['charge', 'arrest', 'custody', 'seized', 'nums'].includes(f.k)) continue;
+    if (['charge', 'seized', 'nums', 'status', 'role', '_arrive', ...FUGITIVE_HIDE].includes(f.k)) continue;
     if (textOf(f, entry.data[f.k]) && f.k !== 'name') continue;
     if (f.type === 'photo') entry.data[f.k] = { o: await copyBlob(v.o), c: await copyBlob(v.c) };
     else if (f.type === 'images') entry.data[f.k] = await Promise.all(v.map(async x => ({ id: await copyBlob(x.id) })));
@@ -409,7 +416,7 @@ function stepCase() {
   return box;
 }
 function addAccused(focus) {
-  ed.c.accused.push({ n: ed.c.next++, pid: uid(), data: {} }); touch(); editor();
+  ed.c.accused.push({ n: ed.c.next++, pid: uid(), data: { role: 'مشترك' } }); touch(); editor();
   if (focus) { const i = app.querySelectorAll('[data-name]'); i[i.length - 1].focus(); }
 }
 async function removeAccused(a) {
@@ -441,7 +448,17 @@ function stepDetails() {
   if (!ed.c.accused.length) return noNames();
   ed.who = Math.min(ed.who, ed.c.accused.length - 1);
   const a = ed.c.accused[ed.who], s = suggestions(a, 'person', editor);
-  return h('div', { oninput: e => { if (e.target.closest('[data-k=name],[data-k=nid],[data-k=phones]')) s.draw(); } }, whoChips(), s.box, form('person', a.data, editor),
+  const fieldsBox = h('div', null, form('person', a.data, editor));
+  const sync = () => syncPerson(fieldsBox, a.data);
+  const changed = e => {
+    const card = e.target.closest('[data-k]'); if (!card) return;
+    if (card.dataset.k === 'arrive') a.data._arrive = a.data.arrive ? 'manual' : '';
+    sync();
+  };
+  sync();
+  fieldsBox.addEventListener('input', changed); fieldsBox.addEventListener('change', changed);
+  return h('div', { oninput: e => { if (e.target.closest('[data-k=name],[data-k=nid],[data-k=phones]')) s.draw(); } }, whoChips(), s.box, fieldsBox,
+    ed.c.accused.length > 1 ? h('div', { class: 'row', style: 'margin-bottom:8px' }, btn('⧉ تطبيق الضبط والإحالة على البقية', () => applyToOthers(a), 's g')) : null,
     ed.who < ed.c.accused.length - 1 ? btn('المتهم التالي ⬅', () => { ed.who++; editor(); scrollTo(0, 0); }) : null);
 }
 function stepMentions() {
@@ -487,7 +504,7 @@ async function openFile(f) {
 function stepReview() {
   const c = ed.c, items = [];
   const miss = (title, scope, data, to) => {
-    const m = live(scope).filter(f => !textOf(f, data[f.k]) && !(data[f.k] && (f.type === 'photo' || f.type === 'images')));
+    const m = live(scope).filter(f => f.type !== 'calc' && !(data.status === 'فار' && FUGITIVE_HIDE.includes(f.k)) && !textOf(f, data[f.k]) && !(data[f.k] && (f.type === 'photo' || f.type === 'images')));
     if (m.length) items.push(h('div', { class: 'card', onclick: () => { to(); setTimeout(() => { const el = app.querySelector(`[data-k="${m[0].k}"]`); if (el) el.scrollIntoView({ block: 'center' }); }, 50); } },
       h('b', null, title), h('div', { class: 'hint' }, 'فارغ: ' + m.map(f => f.label).join('، '))));
   };
@@ -515,7 +532,7 @@ async function save(final) {
   }
   saving = true;
   try {
-    tidy(cfg.case, c.shared); c.accused.forEach(a => tidy(cfg.person, a.data)); c.mentions.forEach(m => tidy(cfg.mention, m.data));
+    deriveCase(c); tidy(cfg.case, c.shared); c.accused.forEach(a => tidy(cfg.person, a.data)); c.mentions.forEach(m => tidy(cfg.mention, m.data));
     if (!c.no && c.shared.cdate) {
       const y = c.shared.cdate.h.slice(0, 4);
       counters[y] = (counters[y] || 0) + 1;
@@ -596,8 +613,9 @@ function partButtons(parts, label, make) {
     return h('div', { class: 'row' }, b);
   });
 }
-async function doExport() {
-  const list = found().slice().sort((a, b) => String(a.no).localeCompare(String(b.no)));
+async function doExport(custom) {
+  computeAll();
+  const list = (Array.isArray(custom) ? custom : found()).slice().sort((a, b) => String(a.no).localeCompare(String(b.no)));
   if (!list.length) return toast('لا توجد نتائج للتصدير');
   const withMedia = await ask('الصور والملفات', 'هل تريد تضمينها في التصدير؟', 'مع الصور', 'info', 'بيانات فقط');
   const sortDates = await ask('أعمدة الفرز', 'إضافة أعمدة تاريخ مستقلة للفرز في Excel؟', 'نعم', 'info', 'لا');
@@ -699,7 +717,7 @@ function fieldsScreen() {
   const commit = async () => { await saveConfig(); fieldsScreen(); };
   const move = (i, d) => { const j = i + d; if (j < 0 || j >= list.length) return; [list[i], list[j]] = [list[j], list[i]]; commit(); };
   const label = h('input', { type: 'text', placeholder: 'اسم الحقل الجديد' });
-  const type = h('select', null, Object.entries(TYPES).map(([v, t]) => h('option', { value: v }, t)));
+  const type = h('select', null, Object.entries(TYPES).filter(([v]) => v !== 'calc').map(([v, t]) => h('option', { value: v }, t)));
   const extra = h('input', { type: 'text', placeholder: 'للقائمة: الخيارات، وللجدول: أسماء الأعمدة (افصل بفاصلة)' });
   const split = s => s.split(/[,،]/).map(clean).filter(Boolean);
   show(top_('الأعمدة والحقول', moreScreen),
@@ -717,7 +735,11 @@ function fieldsScreen() {
         btn('▲', () => move(i, -1), 's x'), btn('▼', () => move(i, 1), 's x'),
         btn('تسمية', async () => { const t = clean(await askText('الاسم الجديد', f.label) || ''); if (t) { f.label = t; commit(); } }, 's x'),
         f.type === 'select' ? btn('خيارات', async () => { const t = await askText('الخيارات (افصل بفاصلة)', (f.options || []).join('، ')); if (t !== null) { f.options = split(t); commit(); } }, 's x') : null,
-        f.fixed ? null : btn(f.off ? 'إظهار' : 'إخفاء', () => { f.off = !f.off; commit(); }, 's x'))))
+        f.fixed || ['name', 'cdate', 'status'].includes(f.k) ? null : btn(f.off ? 'إظهار' : 'إخفاء', () => { f.off = !f.off; commit(); }, 's x')),
+      SYSTEM.includes(f.k) ? h('div', { class: 'hint' }, 'حقل أساسي: تقبل تسميته التغيير فقط') : h('div', { class: 'row wrap' },
+        ['photo', 'images'].includes(f.type) ? null : btn('تغيير النوع', () => changeType(scopeTab, f), 's x'),
+        scopeTab === 'mention' ? null : btn(scopeTab === 'case' ? 'نقل إلى الخاصة' : 'نقل إلى المشتركة', () => moveScope(scopeTab, f), 's x'),
+        btn('حذف', () => deleteField(scopeTab, f), 'd x'))))
   );
 }
 
