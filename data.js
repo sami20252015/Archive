@@ -53,8 +53,10 @@ function peopleScreen(select) {
           on ? listState.picked.delete(key) : listState.picked.add(key); draw();
         } }, listState.select ? h('span', { class: 'tick' }, on ? icon('ok') : null) : avatar(d),
           h('div', { class: 'g' }, h('b', null, d.name || '(بلا اسم)'),
-            h('div', { class: 'hint' }, [d.status, d.dur1 && d.status === 'رهن الإجراءات' ? d.dur1 : '', d.role === 'مرتبط' ? 'مرتبط' : '', asList(d.phones).join('، '), d.village, d.district].filter(x => typeof x === 'string' && x).join(' • '))),
-          h('span', { class: 'pill ' + (c.draft ? 'gold' : '') }, c.no ? '\u200E' + c.no : 'مسودة'),
+            h('div', { class: 'hint' }, [d.status, d.dur1 && d.status === 'رهن الإجراءات' ? d.dur1 : '', d.role === 'مرتبط' ? 'مرتبط' : '', asList(d.phones).join('، '), d.village, d.district].filter(x => typeof x === 'string' && x).join(' • ')),
+            h('span', { class: 'pill ' + (c.draft ? 'gold' : '') }, c.no ? '\u200E' + c.no : 'مسودة'),
+            refMatches(d).length ? h('span', { class: 'pill gold' }, '⚠ في المرجعية') : null),
+          !listState.select ? h('button', { type: 'button', class: 'del rec', 'aria-label': 'سجل الشخص', onclick: e => { e.stopPropagation(); personScreen(a.pid, () => peopleScreen()); } }, icon('user')) : null,
           !listState.select && isAdmin() ? h('button', { type: 'button', class: 'del', 'aria-label': 'حذف', onclick: async e => { e.stopPropagation(); if (await deleteAccused([{ c, a }])) draw(); } }, icon('trash')) : null);
       }), ...[moreButton(rows.length, draw)].filter(Boolean));
     const n = listState.picked.size;
@@ -142,6 +144,8 @@ function mentionsScreen(tab, select) {
         sel ? h('span', { class: 'tick' }, set.has(m.id) ? icon('ok') : null) : avatar(m.data),
         h('div', { class: 'g' }, h('b', null, m.data.name || '(بلا اسم)'), h('div', { class: 'hint' }, `ذكره: ${who || 'غير معروف'}`, m.data.class ? ` • ${m.data.class}` : '')),
         h('span', { class: 'pill ' + (free ? 'gold' : '') }, free ? 'ربط' : c.no ? '\u200E' + c.no : 'مسودة'),
+        !sel ? h('button', { type: 'button', class: 'del rec', 'aria-label': 'سجل الشخص', onclick: e => { e.stopPropagation(); personScreen(m.pid, () => mentionsScreen()); } }, icon('user')) : null,
+        refMatches(m.data).length ? h('span', { class: 'pill gold' }, '⚠') : null,
         !sel && isAdmin() ? h('button', { type: 'button', class: 'del', 'aria-label': 'حذف', onclick: async e => { e.stopPropagation(); if (await deleteMentions([{ c, m }])) mentionsScreen(); } }, icon('trash')) : null)), ...[moreButton(rows.length, draw)].filter(Boolean));
     foot.replaceChildren(...(sel ? [h('div', { class: 'bar many' },
       btn(`تحديد الكل (${rows.length})`, () => { rows.forEach(r => set.add(r.m.id)); draw(); }, 's'),

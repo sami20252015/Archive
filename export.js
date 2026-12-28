@@ -151,7 +151,7 @@ function sheetsFrom(x, sortDates) {
         const n = Math.max(0, ...list.map(r => (r.media[f.k] || []).length));
         for (let i = 0; i < n; i++) cols.push({ t: `${f.label} ${i + 1}`, v: r => (r.media[f.k] || [])[i] ? { t: `صورة ${i + 1}`, url: relUrl(r.media[f.k][i]) } : '' });
       } else {
-        cols.push({ t: f.label, v: r => textOf(f, src(r)[f.k]) });
+        cols.push({ t: f.label, v: f.type === 'link' ? r => asUrl(src(r)[f.k]) ? { t: 'فتح الرابط', url: asUrl(src(r)[f.k]) } : textOf(f, src(r)[f.k]) : r => textOf(f, src(r)[f.k]) });
         if (f.type === 'date' && sortDates) cols.push({ t: `${f.label} (للفرز)`, v: r => src(r)[f.k] && src(r)[f.k].g ? { date: src(r)[f.k].g } : '' });
       }
     };

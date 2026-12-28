@@ -2,7 +2,7 @@
 /* التصفية، التعديل الجماعي، الحذف، التهيئة، وإدارة الحقول */
 const filters = { people: {}, mentions: {} };
 const EMPTY = '(فارغ)';
-const filterChoices = scope => fieldChoices(scope === 'people' ? 'person' : 'mention');
+const filterChoices = scope => scope.startsWith('ref:') ? refChoices(registers().find(r => r.id === scope.slice(4))) : fieldChoices(scope === 'people' ? 'person' : 'mention');
 const isDate = ch => ch.f && ch.f.type === 'date';
 function filterValues(ch, row) {
   const v = valueOf(ch, row);
@@ -10,7 +10,7 @@ function filterValues(ch, row) {
   if (!v) return [EMPTY];
   return ch.f && (ch.f.type === 'multi' || ch.f.type === 'list') ? v.split('\n') : [v.replace(/\n/g, ' ')];
 }
-const rawOf = (ch, row) => { const [src, k] = ch.id.split(':'); return (src === 'c' ? row.c.shared : src === 'm' ? row.m.data : row.a.data)[k]; };
+const rawOf = (ch, row) => { const [src, k] = ch.id.split(':'); return (src === 'r' ? row.data : src === 'c' ? row.c.shared : src === 'm' ? row.m.data : row.a.data)[k]; };
 function passes(ch, cond, row) {
   if (cond.from !== undefined || cond.to !== undefined) {
     const n = isDate(ch) ? (rawOf(ch, row) || {}).g : parseInt(latin(valueOf(ch, row)), 10);
@@ -128,7 +128,7 @@ async function bulkEdit(rows) {
   const area = h('div');
   const input = () => {
     value = '';
-    area.replaceChildren(f.type === 'select' ? h('select', { onchange: e => value = e.target.value }, ['', ...(f.options || [])].map(o => h('option', { value: o }, o || '— اختر —')))
+    area.replaceChildren(f.type === 'select' ? h('select', { onchange: e => value = e.target.value }, ['', ...optionsOf(f)].map(o => h('option', { value: o }, o || '— اختر —')))
       : h('input', { type: 'text', placeholder: f.type === 'date' ? 'مثال: 18/7/1448' : 'القيمة الجديدة', oninput: e => value = e.target.value }));
   };
   input();
@@ -168,12 +168,12 @@ async function resetScreen() {
   show(top_('تهيئة التطبيق', moreScreen),
     h('div', { class: 'card warn' }, h('b', null, 'حذف نهائي لا يمكن التراجع عنه'), h('div', { class: 'hint' }, 'خذ نسخة احتياطية أولاً إن كنت قد تحتاج البيانات.'), h('div', { class: 'row' }, btn('أخذ نسخة احتياطية', backupScreen, 's g'))),
     h('div', { class: 'card' },
-      h('label', { class: 'check' }, h('input', { type: 'radio', name: 'r', checked: true, onchange: () => all_ = false }), 'حذف البيانات فقط (تبقى المستخدمون والحقول والقوالب)'),
+      h('label', { class: 'check' }, h('input', { type: 'radio', name: 'r', checked: true, onchange: () => all_ = false }), 'حذف البيانات فقط: القضايا والمرجعية (يبقى المستخدمون والحقول والقوالب)'),
       h('label', { class: 'check' }, h('input', { type: 'radio', name: 'r', onchange: () => all_ = true }), 'تهيئة كاملة (كأن التطبيق جديد)'),
       h('div', { class: 'row' }, pass),
       h('div', { class: 'row' }, btn('حذف نهائي', async () => {
         try { await unwrap(user, pass.value); } catch (_) { return toast('لم يتم: كلمة السر غير صحيحة', 'bad'); }
-        if (!await ask('تأكيد أخير', all_ ? 'سيُحذف كل شيء بما فيه الحسابات.' : `ستُحذف كل البيانات (${cases.length} سجل).`, 'نعم، احذف', 'del')) return;
+        if (!await ask('تأكيد أخير', all_ ? 'سيُحذف كل شيء بما فيه الحسابات.' : `ستُحذف كل البيانات (${cases.length + refs.length} سجل).`, 'نعم، احذف', 'del')) return;
         if (all_) {
           await run(STORES, 'readwrite', t => STORES.forEach(s => t.objectStore(s).clear()));
           location.reload(); return;
@@ -181,7 +181,7 @@ async function resetScreen() {
         counters = {};
         await saveConfig();
         await run(['meta', 'cases', 'blobs'], 'readwrite', t => { t.objectStore('cases').clear(); t.objectStore('blobs').clear(); t.objectStore('meta').delete('lastImport'); t.objectStore('meta').delete('backed'); });
-        cases = []; query = ''; filters.people = {}; filters.mentions = {};
+        cases = []; refs = []; query = ''; filters.people = {}; filters.mentions = {};
         toast('تم حذف كل البيانات', 'del'); home();
       }, 'd g'))));
 }

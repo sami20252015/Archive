@@ -31,7 +31,7 @@ function setupScreen() {
     if (p !== p2) return 'كلمتا السر غير متطابقتين';
     KEY = await newMasterKey();
     user = { name: n, role: 'admin', canExport: true, ...await wrapFor(KEY, p) };
-    users = [user]; cfg = defaultFields(); cfg.schema = 5; counters = {};
+    users = [user]; cfg = defaultFields(); cfg.schema = 5; cfg.registers = defaultRegisters(); refs = []; counters = {};
     await put('meta', { id: 'users', list: users });
     await saveConfig(); cases = []; home();
   }, h('div', { class: 'hint' }, 'تنبيه: إن نسيت كلمة السر ولا يوجد مدير آخر فلا يمكن استرجاع البيانات.', h('div', { class: 'row' }, btn('استرجاع من نسخة احتياطية', restore, 's')))));
@@ -48,7 +48,9 @@ async function loadAll() {
   const o = c ? await openJSON(KEY, c) : { fields: defaultFields(), counters: {} };
   cfg = o.fields; counters = o.counters;
   if (addNewFields(cfg)) await saveConfig();
-  cases = await Promise.all((await all('cases')).map(r => openJSON(KEY, r)));
+  const rows = await Promise.all((await all('cases')).map(r => openJSON(KEY, r)));
+  cases = rows.filter(r => !r.ref); refs = rows.filter(r => r.ref);
+  if (!cfg.registers) { cfg.registers = defaultRegisters(); await saveConfig(); }
   cases.sort((a, b) => b.updated - a.updated || (a.order || 0) - (b.order || 0));
   await migrate();
   computeAll(true);
@@ -121,6 +123,11 @@ function home() {
       query.trim() && r.length && user.canExport ? h('div', { class: 'row', style: 'margin:0 0 10px' }, btn('📄 تقرير PDF لهذه النتائج', () => reportScreen(itemsFromCases(r)), 'g')) : '', ...r.slice(0, 100).map(caseCard),
       r.length ? '' : h('div', { class: 'empty' }, icon('folder'), h('div', null, query.trim() ? 'لا توجد نتائج' : 'ابدأ بإضافة قضية أو استيراد قائمة')),
       r.length > 100 ? h('div', { class: 'hint' }, 'تظهر أول 100 نتيجة. ضيّق البحث.') : '');
+    const w = norm(query).split(' ').filter(Boolean);
+    if (w.length && canRef()) {
+      const hits = refs.filter(x => { const reg = registers().find(g => g.id === x.ref); if (!reg) return false; const t = norm(regFields(reg).map(f => textOf(f, x.data[f.k])).join(' ')); return w.every(k => t.includes(k)); });
+      if (hits.length) list.append(h('h3', null, `في البيانات المرجعية (${hits.length})`), ...hits.slice(0, 50).map(x => { const reg = registers().find(g => g.id === x.ref); return h('div', { class: 'card item', onclick: () => refView(reg, x) }, avatar(x.data), h('div', { class: 'g' }, h('b', null, x.data.name || ''), h('div', { class: 'hint' }, reg.name)), h('span', { class: 'pill gold' }, 'مرجعية')); }));
+    }
   };
   let timer;
   const stat = (n, label, cls, fn) => h('button', { type: 'button', class: 'stat ' + cls, onclick: fn }, h('b', null, n.toLocaleString('en')), h('span', null, label));
@@ -136,7 +143,7 @@ function home() {
     last,
     h('div', { class: 'grid' },
       tile('قضية جديدة', 'plus', 'c1', () => edit(null)), tile('الأساسيين', 'user', 'c2', () => peopleScreen(false)), tile('المذكورين', 'users', 'c3', () => mentionsScreen('linked')),
-      tile('جمع الأسماء', 'link', 'c5', () => peopleScreen(true)), tile('استيراد', 'in', 'c6', importScreen), user.canExport ? tile('تصدير', 'out', 'c4', exportScreen) : null));
+      tile('جمع الأسماء', 'link', 'c5', () => peopleScreen(true)), tile('استيراد', 'in', 'c6', importScreen), canRef() ? tile('المرجعية', 'folder', 'c2', registersScreen) : null, user.canExport ? tile('تصدير', 'out', 'c4', exportScreen) : null));
   show(top_('أرشيف القضايا'),
     h('div', { class: 'hello' }, 'مرحباً، ', h('b', null, user.name)),
     h('input', { type: 'text', class: 'search', placeholder: 'ابحث في كل شيء: اسم، رقم، هاتف…', value: query, oninput: e => { query = e.target.value; clearTimeout(timer); timer = setTimeout(draw, 250); } }),
@@ -154,6 +161,7 @@ function moreScreen() {
   const choose = (label, key, options, current) => h('div', { class: 'card' }, h('label', { class: 'l' }, label), h('div', { class: 'seg' }, options.map(([v, t]) => btn(t, () => { setLook(key, v); moreScreen(); }, String(v) === String(current) ? 'on' : ''))));
   show(top_('المزيد', home),
     h('h3', null, 'البيانات'),
+    canRef() ? row('البيانات المرجعية', 'تجار ومهربون وجهات…', 'folder', 'c5', registersScreen) : null,
     row('استيراد من Excel', 'أساسيين ومذكورين', 'in', 'c6', importScreen),
     user.canExport ? row('التصدير', 'Excel وتقارير PDF', 'out', 'c4', exportScreen) : null,
     admin ? row('الأعمدة والحقول', 'إضافة وتسمية وترتيب', 'columns', 'c2', fieldsScreen) : null,
@@ -168,7 +176,7 @@ function moreScreen() {
     choose('المظهر', 'theme', [['light', 'فاتح'], ['dark', 'داكن']], document.documentElement.dataset.theme),
     choose('حجم الخط', 'size', [[15, 'صغير'], [16, 'متوسط'], [18, 'كبير']], look.size || 16),
     choose('القفل التلقائي', 'lock', [[5, '5 دقائق'], [10, '10'], [30, '30']], look.lock || 10),
-    h('div', { class: 'hint center' }, 'الإصدار 5'), nav('more'));
+    h('div', { class: 'hint center' }, 'الإصدار 6'), nav('more'));
 }
 function exportScreen() {
   view = 'exportMenu'; ed = null;
@@ -223,9 +231,10 @@ function control(f, data, redraw) {
   if (f.type === 'calc') { card.append(h('div', { class: 'calc' }, data[f.k] || '—')); return card; }
   const set = v => { data[f.k] = v; touch(); };
   const text = (value, on, extra = {}) => h('input', { type: 'text', class: 'g', enterkeyhint: 'next', value: value || '', oninput: e => on(e.target.value), ...extra });
-  if (f.type === 'long') card.append(h('textarea', { value: data[f.k] || '', oninput: e => set(e.target.value) }));
+  if (f.type === 'link') card.append(linkControl(data, f, set));
+  else if (f.type === 'long') card.append(h('textarea', { value: data[f.k] || '', oninput: e => set(e.target.value) }));
   else if (f.type === 'select') {
-    const opts = f.options || [], v = data[f.k] || '';
+    const opts = optionsOf(f), v = data[f.k] || '';
     card.append(h('select', { onchange: e => set(e.target.value) }, ['', ...opts, ...(v && !opts.includes(v) ? [v] : [])].map(o => h('option', { value: o, selected: o === v ? '' : null }, o))));
   } else if (f.type === 'date') {
     const v = data[f.k], out = h('div', { class: 'hint' });
@@ -381,7 +390,7 @@ function suggestions(entry, scope, redraw) {
   const box = h('div');
   const draw = () => {
     const s = similar(entry.data, entry.pid);
-    box.replaceChildren(...(s.length ? [h('div', { class: 'sug' }, h('b', null, 'قد يكون مسجلاً سابقاً:'), s.map(o => h('div', null,
+    box.replaceChildren(...refWarnings(entry.data), ...(s.length ? [h('div', { class: 'sug' }, h('b', null, 'قد يكون مسجلاً سابقاً:'), s.map(o => h('div', null,
       o.data.photo ? thumb(o.data.photo.c) : null,
       h('span', null, h('b', null, o.data.name), ` — ${o.why}`, h('br'), [o.data.mother && `الأم: ${o.data.mother}`, o.data.dob && dateText(o.data.dob), asList(o.data.phones).join('، '), o.seen.join('، ')].filter(Boolean).join(' • ')),
       btn('هو نفسه', () => adopt(entry, o, scope).then(redraw), 'x'))))] : []));
@@ -734,6 +743,7 @@ function fieldsScreen() {
       h('div', { class: 'row' }, h('span', { class: 'g' }, h('b', null, f.label), h('div', { class: 'hint' }, TYPES[f.type] + (f.off ? ' — مخفي (بياناته محفوظة)' : ''))),
         btn('▲', () => move(i, -1), 's x'), btn('▼', () => move(i, 1), 's x'),
         btn('تسمية', async () => { const t = clean(await askText('الاسم الجديد', f.label) || ''); if (t) { f.label = t; commit(); } }, 's x'),
+        ['text', 'select'].includes(f.type) && !SYSTEM.includes(f.k) ? btn('مصدر', () => chooseSource(f), 's x') : null,
         f.type === 'select' ? btn('خيارات', async () => { const t = await askText('الخيارات (افصل بفاصلة)', (f.options || []).join('، ')); if (t !== null) { f.options = split(t); commit(); } }, 's x') : null,
         f.fixed || ['name', 'cdate', 'status'].includes(f.k) ? null : btn(f.off ? 'إظهار' : 'إخفاء', () => { f.off = !f.off; commit(); }, 's x')),
       SYSTEM.includes(f.k) ? h('div', { class: 'hint' }, 'حقل أساسي: تقبل تسميته التغيير فقط') : h('div', { class: 'row wrap' },
@@ -759,6 +769,7 @@ function usersScreen() {
       u === user ? null : h('div', null,
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: u.role === 'admin', onchange: async e => { u.role = e.target.checked ? 'admin' : 'entry'; if (u.role === 'admin') u.canExport = true; await saveUsers(); usersScreen(); } }), 'مدير'),
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: u.canExport, onchange: async e => { u.canExport = e.target.checked; await saveUsers(); } }), 'يسمح له بالتصدير'),
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: u.role === 'admin' || u.canRef, onchange: async e => { u.canRef = e.target.checked; await saveUsers(); } }), 'يطّلع على البيانات المرجعية'),
         h('div', { class: 'row' }, btn('كلمة سر جديدة', async () => { const p = await askText('كلمة سر جديدة', '', '8 أحرف على الأقل'); if (!p) return; if (p.length < 8) return toast('قصيرة'); Object.assign(u, await wrapFor(KEY, p)); await saveUsers(); toast('تم'); }, 's'),
           btn('حذف', async () => { if (await ask('حذف مستخدم', 'حذف ' + u.name + '؟', 'حذف', 'del')) { users = users.filter(x => x !== u); await saveUsers(); usersScreen(); } }, 'd')))))
   );

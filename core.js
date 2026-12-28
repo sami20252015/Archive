@@ -83,7 +83,7 @@ function defaultFields() {
     ]
   };
 }
-const TYPES = { text: 'نص قصير', long: 'نص طويل', num: 'رقم', date: 'تاريخ', select: 'قائمة اختيار', multi: 'عدة قيم', list: 'جدول صغير', photo: 'صورة شخصية', images: 'عدة صور', calc: 'محسوب تلقائياً' };
+const TYPES = { text: 'نص قصير', long: 'نص طويل', num: 'رقم', date: 'تاريخ', select: 'قائمة اختيار', multi: 'عدة قيم', list: 'جدول صغير', photo: 'صورة شخصية', images: 'عدة صور', calc: 'محسوب تلقائياً', link: 'رابط أو موقع' };
 
 /* إضافة الحقول الجديدة لأرشيف أقدم دون المساس بحقوله */
 function addNewFields(fields) {

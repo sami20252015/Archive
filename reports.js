@@ -44,6 +44,7 @@ const caseNo = c => c.no ? '\u200E' + c.no : c.orphan ? 'غير مربوط' : '�
 /* قيمة خانة: نص أو صورة */
 function valueOf(ch, row) {
   const [src, k] = ch.id.split(':');
+  if (src === 'r') return ch.f.type === 'photo' ? (row.data[k] ? { img: row.data[k].c } : '') : (ch.f.type === 'link' && asUrl(row.data[k])) || textOf(ch.f, row.data[k]);
   if (src === 'x') {
     if (k === 'no') return caseNo(row.c);
     if (k === 'by') return row.by ? row.by.data.name || '' : row.m.byName || '';
@@ -52,7 +53,7 @@ function valueOf(ch, row) {
   const data = src === 'c' ? row.c.shared : src === 'm' ? row.m.data : row.a ? row.a.data : null;
   if (!data) return '';
   if (ch.f.type === 'photo') return data[k] ? { img: data[k].c } : '';
-  return textOf(ch.f, data[k]);
+  return (ch.f.type === 'link' && asUrl(data[k])) || textOf(ch.f, data[k]);
 }
 
 /* ===== محرك التخطيط ===== */
@@ -61,7 +62,8 @@ function layout(landscape) {
   const ctx = document.createElement('canvas').getContext('2d');
   const top = MARGIN + HEAD, bottom = H - MARGIN - FOOT;
   const L = { W, H, top, bottom, width: W - 2 * MARGIN, pages: [], y: top };
-  L.page = () => { L.pages.push([]); L.y = top; };
+  L.links = [];
+  L.page = () => { L.pages.push([]); L.links.push([]); L.y = top; };
   L.add = op => L.pages[L.pages.length - 1].push(op);
   L.fresh = () => L.y === top;
   L.need = h_ => { if (L.y + h_ > bottom) L.page(); };
@@ -124,7 +126,11 @@ function tableRow(L, widths, cells, { size, fill, bold, labelFirst, right = L.W 
       const w = widths[i];
       L.add(rect(x - w, L.y, w, h_, fill || (labelFirst && i === 0 ? SOFT : null), LINE));
       if (p.img) { if (!done) L.add(picture(p.img, x - w + pad, L.y + pad, w - 2 * pad, imgH(i))); }
-      else p.slice(done, done + take).forEach((t, n) => L.add(text(t, x - pad, L.y + pad + lh * n + lh / 2, size, fill === BRAND ? '#fff' : labelFirst && i === 0 ? MUTE : INK, bold || (labelFirst && i === 0))));
+      else {
+        const url = typeof cells[i] === 'string' && /^(https?:\/\/|geo:)\S+$/i.test(cells[i]) ? cells[i] : '';
+        if (url) L.links[L.pages.length - 1].push({ x: x - w, y: L.y, w, h: h_, url });
+        p.slice(done, done + take).forEach((t, n) => L.add(text(t, x - pad, L.y + pad + lh * n + lh / 2, size, url ? '#1d4ed8' : fill === BRAND ? '#fff' : labelFirst && i === 0 ? MUTE : INK, bold || (labelFirst && i === 0))));
+      }
       x -= w;
     });
     L.y += h_; done += take;
@@ -186,7 +192,9 @@ function profile(L, row, choices) {
   L.y += 14;
 }
 function otherImages(L, row, data, scope) {
-  const ids = live(scope).filter(f => f.type === 'images').flatMap(f => data[f.k] || []).map(x => x.id);
+  imageGrid(L, live(scope).filter(f => f.type === 'images').flatMap(f => data[f.k] || []).map(x => x.id));
+}
+function imageGrid(L, ids) {
   if (!ids.length) return;
   const w = Math.floor((L.width - 20) / 3), h_ = Math.round(w * 1.1);
   heading(L, 'صور أخرى', h_ + 60);
@@ -250,7 +258,7 @@ function buildReport(items, opt) {
       if (wantM) mentionTable(L, L, 'المذكورون في القضية', items.mentions.filter(m => m.c === c && people.some(p => p.a === m.by)), mfields.filter(f => f.id !== 'x:no'));
     }
   }
-  while (L.pages.length && !L.pages[L.pages.length - 1].length) L.pages.pop();
+  while (L.pages.length && !L.pages[L.pages.length - 1].length) { L.pages.pop(); L.links.pop(); }
   return L;
 }
 
@@ -282,13 +290,22 @@ function pdfFile(pages) {
   push('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
   obj(1, '<</Type/Catalog/Pages 2 0 R>>');
   obj(2, `<</Type/Pages/Count ${pages.length}/Kids[${pages.map((_, i) => `${3 + i * 3} 0 R`).join(' ')}]>>`);
+  const notes = []; let next = 3 + pages.length * 3;
+  const pdfText = u => encodeURI(decodeURI(u)).replace(/[()\\]/g, c => '\\' + c);
   pages.forEach((p, i) => {
     const n = 3 + i * 3, w = (p.w * 72 / 150).toFixed(2), h_ = (p.h * 72 / 150).toFixed(2), draw = `q ${w} 0 0 ${h_} 0 0 cm /I Do Q`;
-    obj(n, `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${w} ${h_}]/Resources<</XObject<</I ${n + 2} 0 R>>>>/Contents ${n + 1} 0 R>>`);
+    const mine = (p.links || []).map(l => {
+      const id = next++, pt = v => (v * 72 / 150).toFixed(2);
+      let uri; try { uri = pdfText(l.url); } catch (_) { uri = l.url.replace(/[^\x21-\x7e]|[()\\]/g, ''); }
+      notes.push([id, `<</Type/Annot/Subtype/Link/Border[0 0 0]/Rect[${pt(l.x)} ${pt(p.h - l.y - l.h)} ${pt(l.x + l.w)} ${pt(p.h - l.y)}]/A<</S/URI/URI(${uri})>>>>`]);
+      return `${id} 0 R`;
+    });
+    obj(n, `<</Type/Page/Parent 2 0 R${mine.length ? `/Annots[${mine.join(' ')}]` : ''}/MediaBox[0 0 ${w} ${h_}]/Resources<</XObject<</I ${n + 2} 0 R>>>>/Contents ${n + 1} 0 R>>`);
     obj(n + 1, `<</Length ${draw.length}>>`, draw);
     obj(n + 2, `<</Type/XObject/Subtype/Image/Width ${p.w}/Height ${p.h}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${p.jpg.length}>>`, p.jpg);
   });
-  const xref = at, size = 3 + pages.length * 3;
+  notes.forEach(([id, body]) => obj(id, body));
+  const xref = at, size = next;
   push(`xref\n0 ${size}\n0000000000 65535 f \n` + Array.from({ length: size - 1 }, (_, i) => `${String(offsets[i + 1]).padStart(10, '0')} 00000 n \n`).join(''));
   push(`trailer\n<</Size ${size}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF`);
   return chunks;
@@ -299,7 +316,7 @@ async function renderPart(L, from, to, meta, progress) {
     progress(i - from + 1, to - from);
     const cv = await paint(L, i, meta);
     const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', .86));
-    pages.push({ w: cv.width, h: cv.height, jpg: new Uint8Array(await blob.arrayBuffer()) });
+    pages.push({ links: L.links[i], w: cv.width, h: cv.height, jpg: new Uint8Array(await blob.arrayBuffer()) });
     cv.width = 1; cv.height = 1;
   }
   return pdfFile(pages);
@@ -356,19 +373,23 @@ function reportScreen(items, back = home) {
 }
 async function previewReport() {
   if ((rep.who !== 'mentions' && !rep.fields.length) || (rep.who !== 'people' && !rep.mfields.length)) return toast('اختر حقلاً واحداً على الأقل', 'warn');
+  showPdf(() => buildReport(rep.items, rep), rep.title, () => reportScreen(null));
+}
+async function showPdf(build, title, back) {
+  if (!user.canExport) return toast('ليس لديك صلاحية التصدير', 'warn');
   view = 'preview';
-  show(top_('المعاينة', () => reportScreen(null)), h('div', { class: 'card' }, 'جاري تجهيز الصفحات…'));
+  show(top_('المعاينة', back), h('div', { class: 'card' }, 'جاري تجهيز الصفحات…'));
   try {
     if (document.fonts) await Promise.all([400, 700].map(w => document.fonts.load(`${w} 20px 'IBM Plex Sans Arabic'`, 'أبجد'))).catch(() => {});
-    const set = reportCfg(), L = buildReport(rep.items, rep);
-    if (!L.pages.length || !L.pages.some(p => p.length)) return show(top_('المعاينة', () => reportScreen(null)), h('div', { class: 'card warn' }, 'لا يوجد محتوى حسب هذه الاختيارات.'));
-    const meta = { title: clean(rep.title) || 'تقرير', sign: set.sign, secret: set.secret, when: new Date().toLocaleString('ar-EG-u-nu-latn-ca-gregory', { dateStyle: 'short', timeStyle: 'short' }) };
+    const set = reportCfg(), L = build();
+    if (!L.pages.length || !L.pages.some(p => p.length)) return show(top_('المعاينة', back), h('div', { class: 'card warn' }, 'لا يوجد محتوى حسب هذه الاختيارات.'));
+    const meta = { title: clean(title) || 'تقرير', sign: set.sign, secret: set.secret, when: new Date().toLocaleString('ar-EG-u-nu-latn-ca-gregory', { dateStyle: 'short', timeStyle: 'short' }) };
     const first = await paint(L, 0, meta);
     first.className = 'sheet';
     const total = L.pages.length, parts = [];
     for (let i = 0; i < total; i += PAGES_PER_FILE) parts.push([i, Math.min(total, i + PAGES_PER_FILE)]);
     const time = stamp();
-    show(top_('المعاينة', () => reportScreen(null)),
+    show(top_('المعاينة', back),
       h('div', { class: 'card ok-card' }, `${total} صفحة • ${L.W > L.H ? 'أفقي' : 'عمودي'}`, parts.length > 1 ? h('div', { class: 'hint' }, `مقسم إلى ${parts.length} ملفات حتى لا يثقل الهاتف. الترقيم متصل.`) : null),
       parts.map(([a, b], i) => {
         const label = parts.length > 1 ? `⬇ الملف ${i + 1} (الصفحات ${a + 1}-${b})` : '⬇ تنزيل PDF';
@@ -384,5 +405,5 @@ async function previewReport() {
         return h('div', { class: 'row' }, button);
       }),
       h('h3', null, 'الصفحة الأولى'), first);
-  } catch (e) { toast('تعذر إعداد التقرير: ' + (e.message || e)); reportScreen(null); }
+  } catch (e) { toast('تعذر إعداد التقرير: ' + (e.message || e)); back(); }
 }
