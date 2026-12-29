@@ -401,3 +401,132 @@ function personReport(pid, back) {
   };
   showPdf(build, 'سجل شخص', back);
 }
+
+/* ===== اقتراح القيم المدخلة سابقاً أثناء الكتابة ===== */
+function pastValues(f, col) {
+  const count = new Map();
+  const add = v => { const s = clean(Array.isArray(v) ? v[col] : v); if (s) count.set(s, (count.get(s) || 0) + 1); };
+  const scan = data => { const v = data && data[f.k]; if (!v) return; if (f.type === 'multi' || f.type === 'list') v.forEach(add); else if (typeof v === 'string') add(v); };
+  const list = ed && ed.c ? [ed.c, ...cases.filter(c => c.id !== ed.c.id)] : cases;
+  for (const c of list) { scan(c.shared); c.accused.forEach(a => scan(a.data)); c.mentions.forEach(m => scan(m.data)); }
+  refs.forEach(r => { if (canRef()) scan(r.data); });
+  return [...count].sort((a, b) => b[1] - a[1]).map(x => x[0]);
+}
+const noSuggest = ['name', 'nid'];
+function attachSuggest(input, f, col = 0) {
+  if (noSuggest.includes(f.k)) return input;
+  input.setAttribute('autocomplete', 'off');
+  input._past = () => pastValues(f, col);
+  return input;
+}
+let sugBox = null, sugAll = null;
+const closeSuggest = () => { if (sugBox) sugBox.remove(); sugBox = null; };
+function drawSuggest(input) {
+  const q = norm(input.value);
+  const hits = sugAll.filter(v => norm(v).includes(q) && norm(v) !== q).slice(0, 6);
+  closeSuggest();
+  if (!hits.length) return;
+  sugBox = h('div', { class: 'past' }, hits.map(v => {
+    const b = h('button', { type: 'button', onclick: () => { input.value = v; input.dispatchEvent(new Event('input', { bubbles: true })); closeSuggest(); } }, v);
+    b.addEventListener('mousedown', e => e.preventDefault()); /* حتى لا يفقد الحقل التركيز */
+    return b;
+  }));
+  (input.closest('.row') || input).after(sugBox);
+}
+document.addEventListener('focusin', e => { if (e.target._past) { sugAll = e.target._past(); drawSuggest(e.target); } });
+document.addEventListener('input', e => { if (e.target._past && e.isTrusted) { if (!sugAll) sugAll = e.target._past(); drawSuggest(e.target); } });
+document.addEventListener('focusout', e => { if (e.target._past) setTimeout(() => { if (!document.activeElement || !document.activeElement._past) closeSuggest(); }, 150); });
+
+/* ===== البحث: أين وُجدت الكلمة بالضبط ===== */
+function searchHits(q) {
+  const words = norm(q).split(' ').filter(Boolean);
+  if (!words.length) return [];
+  const digits = /^[\d\s+\-]{4,}$/.test(latin(q.trim())) ? latin(q).replace(/\D/g, '') : '';
+  const day = /^\s*\d{1,4}[\/\-]\d{1,2}[\/\-]\d{1,4}\s*$/.test(latin(q)) ? (parseDate(q) || {}).g : '';
+  const has = (t, w) => norm(t).includes(w);
+  const whole = t => words.every(w => has(t, w)) || (digits && latin(t).replace(/[^\d\n]/g, '').includes(digits));
+  const out = [];
+  const owner = (info, pairs) => {
+    /* pairs: [الحقل، القيمة، تاريخ] */
+    const items = [];
+    for (const [label, value, g] of pairs) for (const line of String(value || '').split('\n')) if (clean(line)) items.push({ label, value: clean(line), g });
+    let found = items.filter(x => whole(x.value) || (day && x.g === day));
+    if (!found.length && words.length > 1) {
+      const all = items.map(x => x.value).join(' ');
+      if (words.every(w => has(all, w))) found = items.filter(x => words.some(w => has(x.value, w)));
+    }
+    if (found.length) out.push({ ...info, items: found });
+  };
+  const pairs = (fields, data) => fields.map(f => [f.label, textOf(f, data[f.k]), f.type === 'date' && data[f.k] ? data[f.k].g : '']);
+  for (const c of cases) {
+    const group = c.orphan ? 'مذكور غير مربوط' : `القضية \u200E${c.no || 'مسودة'}`, base = { group, key: c.id };
+    if (!c.orphan) owner({ ...base, name: 'بيانات القضية المشتركة', role: '', open: () => edit(c, 0, 0, home) },
+      [['رقم القضية', c.no], ...pairs(live('case'), c.shared), ...c.files.map(f => ['ملف مرفق', f.name])]);
+    c.accused.forEach((a, i) => owner({ ...base, name: a.data.name || '(بلا اسم)', role: 'متهم', photo: a.data.photo, open: () => edit(c, 2, i, home) }, pairs(live('person'), a.data)));
+    c.mentions.forEach(m => {
+      const i = c.accused.findIndex(a => a.n === m.by), by = i >= 0 ? c.accused[i].data.name : m.byName;
+      owner({ ...base, name: m.data.name || '(بلا اسم)', role: by ? `مذكور، ذكره ${by}` : 'مذكور', photo: m.data.photo, open: () => i < 0 ? orphanCard(c) : edit(c, 3, i, home) }, pairs(live('mention'), m.data));
+    });
+  }
+  if (canRef()) for (const r of refs) {
+    const reg = registers().find(g => g.id === r.ref); if (!reg) continue;
+    owner({ group: `المرجعية: ${reg.name}`, key: reg.id, name: r.data.name || '(بلا اسم)', role: '', photo: r.data.photo, open: () => refView(reg, r) }, pairs(regFields(reg), r.data));
+  }
+  return out;
+}
+/* مقطع قصير حول الكلمة من النصوص الطويلة */
+function snippet(value, words) {
+  if (value.length <= 160) return value;
+  const n = norm(value), at = Math.max(0, ...words.map(w => n.indexOf(w)));
+  const from = Math.max(0, at - 60);
+  return (from ? '… ' : '') + value.slice(from, from + 160) + (from + 160 < value.length ? ' …' : '');
+}
+function marked(value, words) {
+  let n = ''; const at = [];
+  for (let i = 0; i < value.length; i++) for (const ch of value[i] === ' ' ? ' ' : norm(value[i])) { n += ch; at.push(i); }
+  const on = new Set();
+  for (const w of words) for (let p = n.indexOf(w); p >= 0; p = n.indexOf(w, p + w.length)) for (let i = at[p]; i <= at[p + w.length - 1]; i++) on.add(i);
+  const out = [];
+  for (let i = 0, j; i < value.length; i = j) {
+    for (j = i + 1; j < value.length && on.has(j) === on.has(i); j++);
+    out.push(on.has(i) ? h('mark', null, value.slice(i, j)) : value.slice(i, j));
+  }
+  return out;
+}
+function searchResults(q) {
+  const hits = searchHits(q), words = norm(q).split(' ').filter(Boolean), groups = new Map();
+  for (const x of hits) { if (!groups.has(x.key)) groups.set(x.key, []); groups.get(x.key).push(x); }
+  const total = hits.reduce((a, x) => a + x.items.length, 0);
+  if (!hits.length) return [h('div', { class: 'empty' }, icon('folder'), h('div', null, 'لا توجد نتائج'))];
+  return [
+    h('h3', null, `نتائج البحث: ${total} في ${groups.size} موضع`),
+    user.canExport ? h('div', { class: 'row', style: 'margin:0 0 10px' }, btn('📄 PDF بالنتائج فقط', () => searchPdf(q), 'g'), btn('Excel بالنتائج', () => searchExcel(q), 's g')) : '',
+    ...[...groups.values()].slice(0, 100).map(list => h('div', { class: 'card' }, h('div', { class: 'found-h' }, `في ${list[0].group}`),
+      list.map(x => h('div', { class: 'found', onclick: x.open },
+        h('div', null, h('b', null, x.name), x.role ? h('span', { class: 'hint' }, ' — ' + x.role) : ''),
+        x.items.map(it => h('div', { class: 'hit' }, h('span', null, it.label + ': '), marked(snippet(it.value, words), words))))))),
+    groups.size > 100 ? h('div', { class: 'hint' }, 'تظهر أول 100 موضع هنا، والتصدير يشمل الكل.') : ''
+  ];
+}
+function searchPdf(q) {
+  const hits = searchHits(q);
+  const build = () => {
+    const L = layout(true); L.page();
+    const photos = hits.some(x => x.photo), widths = photos ? [60, 210, 100, 280, 230] : [60, 230, 300, 250];
+    widths.push(L.width - widths.reduce((a, b) => a + b, 0));
+    const head = ['م', 'في', ...(photos ? ['الصورة'] : []), 'صاحب السجل', 'الحقل', 'النتيجة'];
+    const headRow = () => tableRow(L, widths, head, { size: 20, fill: BRAND, bold: true });
+    heading(L, `نتائج البحث عن «${clean(q)}»`, 220, true);
+    headRow();
+    let n = 0;
+    for (const x of hits) x.items.forEach((it, i) => tableRow(L, widths, [String(++n), x.group, ...(photos ? [i === 0 && x.photo ? { img: x.photo.c } : ''] : []), x.name + (x.role ? `\n${x.role}` : ''), it.label, it.value], { size: 20, repeat: headRow }));
+    return L;
+  };
+  showPdf(build, `نتائج البحث: ${clean(q)}`, home);
+}
+async function searchExcel(q) {
+  if (!await ask('تصدير Excel', 'الملف المصدّر غير مشفر، احفظه بحرص.', 'تصدير', 'info')) return;
+  const rows = [];
+  for (const x of searchHits(q)) for (const it of x.items) rows.push({ cells: [String(rows.length + 1), x.group, x.name, x.role, it.label, it.value] });
+  download([xlsx([{ name: 'نتائج البحث', head: ['م', 'في', 'صاحب السجل', 'صفته', 'الحقل', 'النتيجة'], rows }])], `search-${stamp()}.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+}

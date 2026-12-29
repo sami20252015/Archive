@@ -1,4 +1,4 @@
-const V='archive-v7';
+const V='archive-v8';
 const FONT_CSS='https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap';
 const A=['./','index.html','core.js','ui.js','data.js','export.js','reports.js','status.js','manage.js','refs.js','app.js','manifest.webmanifest','icon-192.png','icon-512.png'];
 const isFont=u=>/^https:\/\/fonts\.(googleapis|gstatic)\.com\//.test(u);

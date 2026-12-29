@@ -118,16 +118,10 @@ function home() {
   const list = h('div'), dash = h('div');
   const draw = () => {
     dash.hidden = !!query.trim();
-    const r = query.trim() ? found() : real.slice(0, 5);
-    list.replaceChildren(h('h3', null, query.trim() ? `نتائج البحث (${r.length})` : 'آخر القضايا'),
-      query.trim() && r.length && user.canExport ? h('div', { class: 'row', style: 'margin:0 0 10px' }, btn('📄 تقرير PDF لهذه النتائج', () => reportScreen(itemsFromCases(r)), 'g')) : '', ...r.slice(0, 100).map(caseCard),
-      r.length ? '' : h('div', { class: 'empty' }, icon('folder'), h('div', null, query.trim() ? 'لا توجد نتائج' : 'ابدأ بإضافة قضية أو استيراد قائمة')),
-      r.length > 100 ? h('div', { class: 'hint' }, 'تظهر أول 100 نتيجة. ضيّق البحث.') : '');
-    const w = norm(query).split(' ').filter(Boolean);
-    if (w.length && canRef()) {
-      const hits = refs.filter(x => { const reg = registers().find(g => g.id === x.ref); if (!reg) return false; const t = norm(regFields(reg).map(f => textOf(f, x.data[f.k])).join(' ')); return w.every(k => t.includes(k)); });
-      if (hits.length) list.append(h('h3', null, `في البيانات المرجعية (${hits.length})`), ...hits.slice(0, 50).map(x => { const reg = registers().find(g => g.id === x.ref); return h('div', { class: 'card item', onclick: () => refView(reg, x) }, avatar(x.data), h('div', { class: 'g' }, h('b', null, x.data.name || ''), h('div', { class: 'hint' }, reg.name)), h('span', { class: 'pill gold' }, 'مرجعية')); }));
-    }
+    if (query.trim()) return list.replaceChildren(...searchResults(query));
+    const r = real.slice(0, 5);
+    list.replaceChildren(h('h3', null, 'آخر القضايا'), ...r.map(caseCard),
+      r.length ? '' : h('div', { class: 'empty' }, icon('folder'), h('div', null, 'ابدأ بإضافة قضية أو استيراد قائمة')));
   };
   let timer;
   const stat = (n, label, cls, fn) => h('button', { type: 'button', class: 'stat ' + cls, onclick: fn }, h('b', null, n.toLocaleString('en')), h('span', null, label));
@@ -181,7 +175,7 @@ function moreScreen() {
     choose('المظهر', 'theme', [['light', 'فاتح'], ['dark', 'داكن']], document.documentElement.dataset.theme),
     choose('حجم الخط', 'size', [[15, 'صغير'], [16, 'متوسط'], [18, 'كبير']], look.size || 16),
     choose('القفل التلقائي', 'lock', [[5, '5 دقائق'], [10, '10'], [30, '30']], look.lock || 10),
-    h('div', { class: 'hint center' }, 'الإصدار 7'), nav('more'));
+    h('div', { class: 'hint center' }, 'الإصدار 8'), nav('more'));
 }
 function exportScreen() {
   view = 'exportMenu'; ed = null;
@@ -258,11 +252,11 @@ function control(f, data, redraw) {
     const rows = () => data[f.k] && data[f.k].length ? data[f.k] : [f.type === 'list' ? cols.map(() => '') : ''];
     const draw = focus => {
       box.replaceChildren(...rows().map((row, i) => h('div', { class: 'row' },
-        cols.map((col, j) => text(f.type === 'list' ? row[j] : row, t => {
+        cols.map((col, j) => attachSuggest(text(f.type === 'list' ? row[j] : row, t => {
           const a = rows().map(x => Array.isArray(x) ? [...x] : x);
           if (f.type === 'list') a[i][j] = t; else a[i] = t;
           set(a);
-        }, { placeholder: col })),
+        }, { placeholder: col }), f, j)),
         btn('✕', () => { const a = [...rows()]; a.splice(i, 1); set(a); draw(); }, 's x'))));
       if (focus) box.lastChild.querySelector('input').focus();
     };
@@ -285,7 +279,7 @@ function control(f, data, redraw) {
         for (const file of files) a.push({ id: await storeBlob(await shrink(file, 2000)) });
         set(a); redraw();
       }), 's')));
-  } else card.append(text(data[f.k], set, f.type === 'num' ? { inputmode: 'numeric' } : {}));
+  } else card.append(attachSuggest(text(data[f.k], set, f.type === 'num' ? { inputmode: 'numeric' } : {}), f));
   return card;
 }
 
@@ -394,17 +388,19 @@ function similar(data, selfPid) {
 function suggestions(entry, scope, redraw) {
   const box = h('div');
   const draw = () => {
-    const s = similar(entry.data, entry.pid);
-    box.replaceChildren(...refWarnings(entry.data), ...(s.length ? [h('div', { class: 'sug' }, h('b', null, 'قد يكون مسجلاً سابقاً:'), s.map(o => h('div', null,
+    const linked = entry.linked || cases.some(c => c.id !== ed.c.id && [...c.accused, ...c.mentions].some(x => x.pid === entry.pid));
+    const s = linked || entry.notSame ? [] : similar(entry.data, entry.pid);
+    box.replaceChildren(...refWarnings(entry.data), ...(linked ? [h('div', { class: 'hint ok' }, '✓ مرتبط بسجل سابق')] : []), ...(s.length ? [h('div', { class: 'sug' }, h('b', null, 'قد يكون مسجلاً سابقاً:'), s.map(o => h('div', null,
       o.data.photo ? thumb(o.data.photo.c) : null,
       h('span', null, h('b', null, o.data.name), ` — ${o.why}`, h('br'), [o.data.mother && `الأم: ${o.data.mother}`, o.data.dob && dateText(o.data.dob), asList(o.data.phones).join('، '), o.seen.join('، ')].filter(Boolean).join(' • ')),
-      btn('هو نفسه', () => adopt(entry, o, scope).then(redraw), 'x'))))] : []));
+      btn('هو نفسه', () => adopt(entry, o, scope).then(redraw), 'x'))),
+      btn('ليس أياً منهم', () => { entry.notSame = true; touch(); draw(); }, 's x'))] : []));
   };
   draw();
   return { box, draw };
 }
 async function adopt(entry, o, scope) {
-  entry.pid = o.pid;
+  entry.pid = o.pid; entry.linked = true;
   for (const f of live(scope)) {
     const v = o.data[f.k];
     if (v === undefined || (scope === 'mention' && ['rel', 'context', 'said', 'mnotes'].includes(f.k))) continue;
