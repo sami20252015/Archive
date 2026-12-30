@@ -175,7 +175,7 @@ function moreScreen() {
     choose('المظهر', 'theme', [['light', 'فاتح'], ['dark', 'داكن']], document.documentElement.dataset.theme),
     choose('حجم الخط', 'size', [[15, 'صغير'], [16, 'متوسط'], [18, 'كبير']], look.size || 16),
     choose('القفل التلقائي', 'lock', [[5, '5 دقائق'], [10, '10'], [30, '30']], look.lock || 10),
-    h('div', { class: 'hint center' }, 'الإصدار 8'), nav('more'));
+    h('div', { class: 'hint center' }, 'الإصدار 9'), nav('more'));
 }
 function exportScreen() {
   view = 'exportMenu'; ed = null;
@@ -234,7 +234,7 @@ function control(f, data, redraw) {
   else if (f.type === 'long') card.append(h('textarea', { value: data[f.k] || '', oninput: e => set(e.target.value) }));
   else if (f.type === 'select') {
     const opts = optionsOf(f), v = data[f.k] || '';
-    card.append(h('select', { onchange: e => set(e.target.value) }, ['', ...opts, ...(v && !opts.includes(v) ? [v] : [])].map(o => h('option', { value: o, selected: o === v ? '' : null }, o))));
+    card.append(h('select', { oninput: e => set(e.target.value), onchange: e => set(e.target.value) }, ['', ...opts, ...(v && !opts.includes(v) ? [v] : [])].map(o => h('option', { value: o, selected: o === v ? '' : null }, o))));
   } else if (f.type === 'date') {
     const v = data[f.k], out = h('div', { class: 'hint' });
     const info = x => { out.className = 'hint ' + (x && x.h ? 'ok' : x && x.raw ? 'bad' : ''); out.textContent = x && x.h ? dateText(x) : x && x.raw ? 'تاريخ غير مكتمل أو غير صحيح' : 'مثال: 18/7/1448 أو 27/12/2026'; };
